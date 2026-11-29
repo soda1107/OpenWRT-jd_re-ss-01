@@ -67,7 +67,29 @@ else
 	fail=$((fail + 1))
 fi
 
-echo "===== 3) 软性检查（只告警） ====="
+echo "===== 3) 网关直连 hotplug 已注入 ====="
+HOTPLUG="package/luci-app-daeuniverse/luci-app-daeuniverse/root/etc/hotplug.d/iface/99-honk-lan-route"
+if [ -x "$HOTPLUG" ]; then
+	echo "  OK    $HOTPLUG"
+else
+	echo "::error::$HOTPLUG 缺失或不可执行 —— Handles.sh 没注入成功，honk 的网关直连规则不会自动维护"
+	fail=$((fail + 1))
+fi
+
+echo "===== 4) dae 必须是 kdae（带 api 段）====="
+# feeds 的同名 dae 是上游版（无 api 段），会让 dae 核心起不来
+DAE_MK="package/luci-app-daeuniverse/dae/Makefile"
+if [ -e "package/feeds/packages/dae" ]; then
+	echo "::error::package/feeds/packages/dae 仍存在 —— 会与 kdae 包同名冲突，dae 核心可能退化成上游版本"
+	fail=$((fail + 1))
+elif [ -f "$DAE_MK" ] && grep -q 'olicesx/dae' "$DAE_MK"; then
+	echo "  OK    dae = kdae $(sed -n 's/^PKG_VERSION:=//p' "$DAE_MK" | head -n 1)"
+else
+	echo "::error::找不到 kdae 的 dae 包（$DAE_MK 不含 olicesx/dae），dae 核心会因为 api 段校验失败而无法启动"
+	fail=$((fail + 1))
+fi
+
+echo "===== 5) 软性检查（只告警） ====="
 # dae 的 DAE_USE_*_BTF 未进 kconfig，默认即内核 BTF
 for sym in \
 	CONFIG_KERNEL_DEBUG_INFO_BTF \

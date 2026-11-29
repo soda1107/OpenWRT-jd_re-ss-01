@@ -168,6 +168,10 @@ rm -rf ../feeds/packages/net/v2ray-geodata
 rm -rf ./feeds/packages/net/v2ray-geodata
 rm -rf ./feeds/packages/v2ray-geodata
 rm -rf ./v2ray-geodata
+# feeds 的 dae 是上游版（无 api 段），与 kdae 同名，谁生效取决于扫描顺序
+rm -rf ../feeds/packages/net/dae
+rm -rf ./feeds/packages/net/dae
+rm -f ./feeds/packages/dae
 cp -r "$WORKSPACE/package/v2ray-geodata" ./
 
 # 预编译核心优先，失败回退源码编译

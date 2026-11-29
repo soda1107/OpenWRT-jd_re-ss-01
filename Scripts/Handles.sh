@@ -55,6 +55,20 @@ if [ -d "$OSSH_DIR" ] && [ -f "$OSSH_PATCH" ]; then
 	fi
 fi
 
+# 网关直连规则随接口地址维护
+HONK_HOTPLUG_SRC="$WORKSPACE/files/etc/hotplug.d/iface/99-honk-lan-route"
+DAEU_ROOT="$PACKAGE_PATH/luci-app-daeuniverse/luci-app-daeuniverse/root"
+if [ -d "$DAEU_ROOT" ] && [ -f "$HONK_HOTPLUG_SRC" ]; then
+	echo " "
+	if mkdir -p "$DAEU_ROOT/etc/hotplug.d/iface" &&
+		install -m 755 "$HONK_HOTPLUG_SRC" "$DAEU_ROOT/etc/hotplug.d/iface/99-honk-lan-route"; then
+		echo "honk-lan-route hotplug has been installed!"
+	else
+		echo "::error::honk-lan-route hotplug 安装失败"
+		exit 1
+	fi
+fi
+
 #修复miniupnpd的失效补丁
 MINIUPNPD_DIR="$FEEDS_PATH/packages/net/miniupnpd"
 MINIUPNPD_MK="$MINIUPNPD_DIR/Makefile"

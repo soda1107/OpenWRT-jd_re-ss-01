@@ -1,0 +1,91 @@
+#!/bin/sh
+# honk 不会为接口自身地址注入 direct(must) 规则，PPPoE 换前缀后网关管理面
+# 可能被代理；本脚本按当前接口地址维护 route.dae / routing.dae 里的那条规则。
+
+BASE=/etc/daeuniverse
+LAN_DEV=br-lan
+LOCK=/tmp/.honk-lan-route.lock
+
+log() { logger -t honk-lan-route "$*" 2>/dev/null || true; }
+
+case "${ACTION:-}" in
+	""|ifup|ifupdate) ;;
+	*) exit 0 ;;
+esac
+
+mkdir "$LOCK" 2>/dev/null || exit 0
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+
+# 与 honk 的 wan_interface: auto 一致：取 metric 最小的默认路由设备
+wan_dev() {
+	awk '$2 == "00000000" && $8 == "00000000" {
+		m = $7 + 0
+		if (best == "" || m < bestm) { best = $1; bestm = m }
+	} END { print best }' /proc/net/route 2>/dev/null
+}
+
+# 只取 global 作用域；规范成 /32、/128（dae 对带主机位的 CIDR 不保证接受）
+dev_addrs() {
+	ip -4 addr show dev "$1" scope global 2>/dev/null | awk '$1 == "inet" { sub(/\/.*/, "", $2); print $2 "/32" }'
+	ip -6 addr show dev "$1" scope global 2>/dev/null | awk '$1 == "inet6" { sub(/\/.*/, "", $2); print $2 "/128" }'
+}
+
+# 等 PD 前缀就绪，最多 6 秒；IPv6 关闭时直接返回
+wait_v6() {
+	[ "$(cat "/proc/sys/net/ipv6/conf/$LAN_DEV/disable_ipv6" 2>/dev/null)" = "1" ] && return 0
+	i=0
+	while [ "$i" -lt 3 ]; do
+		[ -n "$(ip -6 addr show dev "$LAN_DEV" scope global 2>/dev/null)" ] && return 0
+		i=$((i + 1))
+		sleep 2
+	done
+}
+wait_v6
+
+FOUND=
+BARE=
+QUOTED=
+for d in "$LAN_DEV" "$(wan_dev)"; do
+	[ -n "$d" ] || continue
+	for a in $(dev_addrs "$d" | sort -u); do
+		case "$QUOTED" in *"'$a'"*) continue ;; esac
+		FOUND=1
+		BARE="$BARE, $a"
+		QUOTED="$QUOTED, '$a'"
+	done
+done
+[ -n "$FOUND" ] || { log "no global address yet, skipped"; exit 0; }
+
+CHANGED=0
+update_file() {
+	[ -f "$1" ] || return 0
+	grep -qxF -- "$2" "$1" && return 0
+	tmp="$1.tmp.$$"
+	if awk -v new="$2" '
+		/^[[:space:]]*dip\(.*fe80::\/10.*!dport\(53\).*->[[:space:]]*direct\(must\)/ {
+			if (!done) { print new; done = 1 }
+			next
+		}
+		{ print }
+		!done && /^[[:space:]]*pname\(/ { print new; done = 1 }
+	' "$1" > "$tmp" && grep -qxF -- "$2" "$tmp"; then
+		cat "$tmp" > "$1"   # 覆盖写保留 inode 与 600 权限
+		log "updated $1"
+		CHANGED=1
+	else
+		log "no anchor in $1, skipped"
+	fi
+	rm -f "$tmp"
+}
+
+# honk 不剥离引号，值必须裸写；dae 的 :: 不加引号会被词法器切断
+update_file "$BASE/honk/config.d/route.dae" "    dip(fe80::/10$BARE) && !dport(53) -> direct(must)"
+update_file "$BASE/dae/config.d/routing.dae" "    dip('fe80::/10'$QUOTED) && !dport(53) -> direct(must)"
+
+[ "$CHANGED" -eq 0 ] && { log "rule unchanged"; exit 0; }
+
+if /etc/init.d/daeuniverse running 2>/dev/null; then
+	/etc/init.d/daeuniverse hot_reload >/dev/null 2>&1 && log "reload sent" || log "reload FAILED"
+else
+	log "updated, core not running"
+fi
