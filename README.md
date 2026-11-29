@@ -8,7 +8,7 @@
 - 源码：https://github.com/VIKINGYFY/immortalwrt （`main`）
 - 流水线：`QCA-6.18-VIKINGYFY`（配置 `IPQ60XX-NOWIFI`）调用公用核心 `WRT-CORE`
 - 触发：每月 1 号 `Auto-Clean` 完成后自动编译，也可手动运行（可选参数 `PACKAGE` 临时加插件、`TEST` 只生成配置不编译）
-- 插件：daeuniverse（honk / dae 双核心，优先取上游预编译二进制，缺失时才源码编译）、argon 主题、`v2ray-geoip` / `v2ray-geosite`
+- 插件：daeuniverse（honk / dae 双核心，优先取上游预编译二进制，缺失时才源码编译）、argon / aurora 主题、`v2ray-geoip` / `v2ray-geosite`
 - 本机需更换分区表与 U-Boot，方法见恩山帖子：https://www.right.com.cn/forum/thread-8402269-1-1.html
 
 ## 目录
