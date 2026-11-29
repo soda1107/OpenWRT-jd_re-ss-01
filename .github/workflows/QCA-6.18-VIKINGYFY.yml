@@ -30,12 +30,9 @@ jobs:
     name: ${{matrix.CONFIG}}
     strategy:
       fail-fast: false
-      #max-parallel: 3
       matrix:
-#        CONFIG: [IPQ807X-NOWIFI, IPQ807X-WIFI,IPQ60XX-NOWIFI, IPQ60XX-WIFI]
         CONFIG: [IPQ60XX-NOWIFI]
         SOURCE: [VIKINGYFY/immortalwrt]
-#        SOURCE: [davidtall/immortalwrt]
         BRANCH: [main]
 
     uses: ./.github/workflows/WRT-CORE.yml
@@ -52,7 +49,7 @@ jobs:
       WRT_BRANCH: ${{matrix.BRANCH}}
       WRT_SOURCE: ${{matrix.SOURCE}}
       WRT_PACKAGE: ${{inputs.PACKAGE}}
-      #workflow_run 触发时 inputs 为空，必须显式转布尔，否则传 '' 会报 Unexpected value
+      # workflow_run 触发时 inputs 为空，必须显式转布尔
       WRT_TEST: ${{inputs.TEST == true}}
 
       CI_NAME: ${{github.workflow}}

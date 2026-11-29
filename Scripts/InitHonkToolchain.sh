@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# honk-core 交叉编译工具链，版本对齐 daeuniverse/honk 的 pins.env 与 rust-toolchain.toml
+# honk-core 交叉编译工具链，版本对齐 honk 的 pins.env
 
 set -euo pipefail
 
@@ -19,8 +19,7 @@ export PATH="$CARGO_HOME/bin:$PATH"
 CURL_OPTS=(-fsSL --retry 3 --retry-delay 5 --connect-timeout 15)
 
 echo "[INFO] Installing honk-core toolchain..."
-# file: build_honk_core.sh 用 file -b 校验产物是否为静态 ELF，无守卫
-# binutils: 提供 readelf，build_honk_core.sh 用它检查 eBPF 对象的 .BTF 段
+# file/binutils：build_honk_core.sh 校验产物与 .BTF 段
 apt install -y libbpf-dev cmake libclang-dev zstd file binutils
 
 TMP_DIR="$(mktemp -d)"
@@ -37,20 +36,19 @@ curl "${CURL_OPTS[@]}" -o zig.tar.xz \
 	"https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
 echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
 tar -Jxf zig.tar.xz
-# Zig 从可执行文件所在目录反推 lib/（含标准库与内置头文件），只拷二进制会报
-# "unable to find zig installation directory from executable path"；必须整目录安装后做软链。
+# zig 从可执行文件位置反推 lib/，必须整目录安装
 ZIG_PREFIX="/opt/zig-${ZIG_VERSION}"
 rm -rf "$ZIG_PREFIX"
 mv "zig-x86_64-linux-${ZIG_VERSION}" "$ZIG_PREFIX"
 ln -svf "$ZIG_PREFIX/zig" /usr/local/bin/zig
-# 冒烟测试：zig version 只证明二进制存在，zig cc 才能证明 lib/ 与目标工具链可用
+# zig cc 才能证明工具链可用
 zig version
 printf 'int main(void) { return 0; }\n' > "$TMP_DIR/zig-smoke.c"
 zig cc -target aarch64-linux-musl -c "$TMP_DIR/zig-smoke.c" -o "$TMP_DIR/zig-smoke.o"
 echo "[INFO] zig cc cross-compile smoke test passed"
 
 if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
-	# free-disk-space 可能清掉自带 rust，残留目录会让 rustup-init 拒绝安装
+	# 残留 rust 目录会让 rustup-init 拒绝安装
 	rm -rf "${CARGO_HOME}" "${RUSTUP_HOME}"
 	curl "${CURL_OPTS[@]}" -o rustup-init.sh "https://sh.rustup.rs"
 	sh rustup-init.sh -y --profile minimal --default-toolchain none --no-modify-path

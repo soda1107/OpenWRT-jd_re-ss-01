@@ -109,7 +109,7 @@ jobs:
           sudo bash -c 'set -o pipefail; curl -fsSL --retry 3 --retry-delay 5 https://build-scripts.immortalwrt.org/init_build_environment.sh | bash'
           sudo -E systemctl daemon-reload
           sudo -E timedatectl set-timezone "Asia/Shanghai"
-          # 上游脚本无 set -e，缺件不会失败，显式校验
+          # 上游脚本无 set -e，缺件不报错
           for tool in clang lld ccache upx upx-ucl padjffs2 po2lmo gh; do
             command -v "$tool" >/dev/null || { echo "::error::init 环境缺少 $tool"; exit 1; }
           done
@@ -120,12 +120,10 @@ jobs:
       - name: Install Honk Toolchain
         if: env.WRT_TEST != 'true'
         run: |
-          # HOME=/root：避免 root 安装过程在 runner 家目录留下 root 属主文件
-          # （sudo -E 会保留 HOME=/home/runner，导致后续 cargo zigbuild Permission denied）
+          # HOME=/root：sudo -E 会把 root 属主文件留在 runner 家目录
           sudo -E env HOME=/root bash "$GITHUB_WORKSPACE/Scripts/InitHonkToolchain.sh"
-          # 兜底：恢复 runner 家目录属主（可能有前序步骤以 root 写过）
           sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache" 2>/dev/null || true
-          # 冒烟校验：文件存在不等于可用，提前拦截工具链安装缺陷
+          # 校验工具链可用
           for tool in cargo rustc bpf-linker zig cargo-zigbuild; do
             command -v "$tool" >/dev/null || { echo "::error::honk 工具链缺少 $tool"; exit 1; }
           done
@@ -148,7 +146,7 @@ jobs:
           echo "WRT_DATE=$(TZ=UTC-8 date +"%y.%m.%d-%H.%M.%S")" >> $GITHUB_ENV
           echo "WRT_MARK=${GITHUB_REPOSITORY%%/*}" >> $GITHUB_ENV
           echo "WRT_INFO=${WRT_SOURCE%%/*}" >> $GITHUB_ENV
-          # 空值守卫：解析失败会让缓存 key 退化、文件筛选匹配全部，必须早失败
+          # 解析失败会污染缓存 key，早失败
           WRT_TARGET=$(grep -m 1 -oP '^CONFIG_TARGET_\K[\w]+(?=\=y)' ./Config/$WRT_CONFIG.txt)
           [ -n "$WRT_TARGET" ] || { echo "::error::无法从 Config/$WRT_CONFIG.txt 解析 WRT_TARGET"; exit 1; }
           echo "WRT_TARGET=$WRT_TARGET" >> $GITHUB_ENV
@@ -163,14 +161,13 @@ jobs:
           echo "$WRT_REPO/$WRT_BRANCH" > "$GITHUB_WORKSPACE/repo_flag"
       - name: Clone Code
         run: |
-          # 幂等守卫：支持 act 本地复现 / workspace 复用时重跑
           rm -rf ./wrt
           git clone --depth=1 --single-branch --branch $WRT_BRANCH $WRT_REPO ./wrt/
 
           #剔除国内镜像源，避免个别镜像异常时拖慢 downloads
           PROJECT_MIRRORS_FILE="./wrt/scripts/projectsmirrors.json"
           if [ -f "$PROJECT_MIRRORS_FILE" ]; then
-            # 按条目删除，避免 JSON 尾逗号；jq 失败时保留原文件，不用空 tmp 覆盖
+            # 按条目删，避免 JSON 尾逗号
             if jq -e --tab 'del(.[][] | select(test("[.]cn/|tencent|aliyun")))' \
               "$PROJECT_MIRRORS_FILE" > "$PROJECT_MIRRORS_FILE.tmp"; then
               mv -- "$PROJECT_MIRRORS_FILE.tmp" "$PROJECT_MIRRORS_FILE"
@@ -274,7 +271,7 @@ jobs:
           else
             echo "来源不一致或首次构建，不刷新 stamp，由 make 判断是否需要重建工具链"
           fi
-          # 写入当前 commit，供本次构建结束时 action 保存进缓存
+          # 记录来源 commit，随缓存保存
           mkdir -p "./wrt/staging_dir/host"
           echo "$WRT_HASH" > "$MARKER"
 
@@ -291,7 +288,7 @@ jobs:
           done
           [ "$ok" = "1" ] || { echo "::error::make download 连续 3 次失败"; exit 1; }
 
-          #Go 模块缓存里的 .lock 天生是 0 字节，必须排除
+          # .lock 天生 0 字节，需排除
           EMPTY=$(find dl -type f -size 0 ! -path 'dl/go-mod-cache/*' ! -name '*.lock' 2>/dev/null || true)
           if [ -n "$EMPTY" ]; then
             echo "::warning::发现 0 字节文件（可能是下载残留，请留意）："
@@ -308,8 +305,7 @@ jobs:
             exit 0
           fi
 
-          #失败包的错误不在控制台，先打包级日志，没有日志再串行重编一次
-          #只提取可靠的 package/... failed 格式（可作为 make target），全部列出
+          # 失败包错误只在包级日志，取 package/... failed 作 make target
           FAILED=$(sed -n -E 's#.*ERROR: (package/[^ ]+) failed to build.*#\1#p' ../build.log | sort -u | head -20 || true)
           echo "failed package(s): ${FAILED:-<unknown>}"
           if [ -n "${FAILED:-}" ]; then
@@ -328,8 +324,7 @@ jobs:
               fi
             done
           else
-            #兜底：无法定位失败包时输出 build.log 尾部与所有编译日志
-            #（make[3]: *** [...] Error 1 这类失败走这里，诊断信息在日志中）
+            # 定位不到失败包时退回全量日志
             echo "::group::build.log 尾部（未能定位失败包）"
             tail -n 200 ../build.log || true
             echo "::endgroup::"

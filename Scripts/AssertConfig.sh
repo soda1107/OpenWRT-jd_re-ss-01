@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# 断言核心插件与 eBPF 前置条件已进产物（cwd 需为源码树根目录）
+# 断言核心插件与 eBPF 前置条件（cwd 为源码树根）
 
 set -uo pipefail
 
@@ -40,7 +40,7 @@ for sym in $REQUIRED; do
 done
 
 echo "===== 2) 内核侧 eBPF/BTF 前置条件 ====="
-# 这些选项由 cat_kernel_config() 写入 config-default，不在 .config 里
+# 由 cat_kernel_config 写入 config-default
 KFRAG="target/linux/qualcommax/ipq60xx/config-default"
 if [ -f "$KFRAG" ]; then
 	for pat in \
@@ -68,7 +68,7 @@ else
 fi
 
 echo "===== 3) 软性检查（只告警） ====="
-#dae 的 DAE_USE_*_BTF 未进 kconfig（上游写在 include 之前），默认即内核 BTF
+# dae 的 DAE_USE_*_BTF 未进 kconfig，默认即内核 BTF
 for sym in \
 	CONFIG_KERNEL_DEBUG_INFO_BTF \
 	CONFIG_KERNEL_BPF_EVENTS \

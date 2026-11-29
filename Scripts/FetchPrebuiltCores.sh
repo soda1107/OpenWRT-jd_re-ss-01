@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# 拉取上游预编译的 dae / honk-core；成功则放进 files/*.bin，失败则由包自身回退源码编译
+# 拉取上游预编译 dae / honk-core，失败则回退源码编译
 # 用法：FetchPrebuiltCores.sh <daeuniverse 源码目录>
 
 set -uo pipefail
@@ -22,14 +22,14 @@ pkg_version() {
 	sed -n 's/^PKG_VERSION:=//p' "$1" | head -n 1 | tr -d '\r[:space:]'
 }
 
-# 从 ipk 里取出 ./usr/bin/<bin>，校验是 aarch64 静态 ELF
+# 从 ipk 取出 ./usr/bin/<bin>，校验是 aarch64
 extract_bin() {
 	local ipk="$1" bin="$2" out="$3" tmp
 	tmp="$(mktemp -d)"
 	tar -xzf "$ipk" -C "$tmp" ./data.tar.gz 2>/dev/null || { rm -rf "$tmp"; return 1; }
 	tar -xzf "$tmp/data.tar.gz" -C "$tmp" "./usr/bin/$bin" 2>/dev/null || { rm -rf "$tmp"; return 1; }
 	[ -s "$tmp/usr/bin/$bin" ] || { rm -rf "$tmp"; return 1; }
-	# e_machine(offset 18, LE) = 0xb7 即 EM_AARCH64
+	# e_machine = 0xb7 (EM_AARCH64)
 	[ "$(od -An -tx1 -j 18 -N 2 "$tmp/usr/bin/$bin" | tr -d ' \n')" = "b700" ] || {
 		rm -rf "$tmp"
 		return 1
@@ -41,7 +41,7 @@ extract_bin() {
 	return 0
 }
 
-# 取某个 tag 下匹配 <前缀> 的 aarch64_generic ipk 下载地址（走 expanded_assets，无需 token）
+# 取 aarch64_generic ipk 地址（expanded_assets 无需 token）
 asset_url() {
 	local tag="$1" prefix="$2"
 	curl "${CURL_OPTS[@]}" "https://github.com/$REPO/releases/expanded_assets/$tag" 2>/dev/null |
@@ -68,7 +68,7 @@ WANT_TAG="daeuniverse_${LUCI_VER}-r${LUCI_REL}_honk_${HONK_VER//\~/_}_dae_${DAE_
 
 echo "预编译目标：luci $LUCI_VER-r$LUCI_REL / honk $HONK_VER / dae $DAE_VER"
 
-# 候选 tag：先精确匹配，再按 honk/dae 短 hash 从 release 页面兜底
+# 候选 tag：精确优先，再按短 hash 兜底
 TAGS=("$WANT_TAG")
 while read -r t; do
 	[ -n "$t" ] && [ "$t" != "$WANT_TAG" ] && TAGS+=("$t")
@@ -76,7 +76,7 @@ done < <(curl "${CURL_OPTS[@]}" "https://github.com/$REPO/releases" 2>/dev/null 
 	grep -oE "releases/tag/daeuniverse_[^\"]*" | sed 's|releases/tag/||' | sort -u |
 	grep "$HONK_HASH" | grep "$DAE_HASH")
 
-# 动态冒烟：用 qemu 跑一次 --version，同时验证可执行、架构与版本
+# qemu 跑 --version：验可执行/架构/版本
 qemu_check() {
 	local path="$1" want="$2" qemu="" out rc
 	for c in qemu-aarch64-static qemu-aarch64; do
@@ -100,7 +100,7 @@ qemu_check() {
 	return 0
 }
 
-# 静态指纹；strings 一次性落盘再匹配（避免 grep -q 提前退出触发 SIGPIPE 干扰 pipefail）
+# strings 先落盘，避免 grep -q 提前退出触发 SIGPIPE
 verify_honk() {
 	local p="$1" strs rc=0
 	strs="$(mktemp)"

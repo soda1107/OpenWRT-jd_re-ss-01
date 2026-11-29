@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 VIKINGYFY
 
-# CI 与 diy.sh 均以 cwd=./wrt/package/ 调用；用绝对路径避免 cwd 变化后修补被守卫静默跳过
+# 以 cwd=./wrt/package/ 调用，用绝对路径避免守卫静默跳过
 [ -d "$PKG_PATH" ] || PKG_PATH="$(pwd)"
 PACKAGE_PATH="$PKG_PATH"
 FEEDS_PATH="$PKG_PATH/../feeds"
@@ -42,8 +42,7 @@ if [ -f "$TS_FILE" ]; then
 	fi
 fi
 
-#修复 openssh 10.6p2 无条件 include <nlist.h>（musl 无此头，misc.c 编译失败）
-#仅在 10.6.x 生效；上游自带修好后版本变化即自动停用
+# openssh 10.6p2 无条件 include <nlist.h>（musl 无此头），仅 10.6.x 生效
 OSSH_DIR="$FEEDS_PATH/packages/net/openssh"
 OSSH_PATCH="$WORKSPACE/patches/openssh/901-nlist-include-guard.patch"
 if [ -d "$OSSH_DIR" ] && [ -f "$OSSH_PATCH" ]; then

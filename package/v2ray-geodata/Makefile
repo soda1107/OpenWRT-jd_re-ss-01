@@ -10,8 +10,7 @@ PKG_NAME:=v2ray-geodata
 PKG_VERSION:=2026.11.07
 PKG_RELEASE:=1
 
-# 单一来源：rules.zip 里同时含 geoip.dat 与 geosite.dat。
-# 固定 tag + PKG_HASH，交给 OpenWrt 下载器缓存/重试，构建期不再联网抓 latest。
+# 单一来源 rules.zip，固定 tag + hash，构建期不联网
 PKG_SOURCE:=rules.zip
 PKG_SOURCE_URL:=https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/202611072203/
 PKG_HASH:=c71313870a21d8a4466b532a5a360c9c5b61bdcae12b09a7f5724ec2460a324d

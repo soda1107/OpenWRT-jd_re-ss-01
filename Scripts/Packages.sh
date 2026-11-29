@@ -12,8 +12,8 @@ LOCK_FILE="$WORKSPACE/packages.lock"
 
 REQUIRED_PKGS="argon luci-app-daeuniverse"
 
-CLONE_FAILED=0   #必需包失败数（致命）
-CLONE_WARNED=0   #非必需包失败数（仅告警，避免上游改名的冷门包拖死构建）
+CLONE_FAILED=0   #必需包失败数
+CLONE_WARNED=0   #非必需包失败数
 CLONE_OK=0
 
 is_required() {
@@ -83,8 +83,7 @@ UPDATE_PACKAGE() {
 	fi
 }
 
-# UPDATE_PACKAGE "open-app-filter" ... 第5参数删除 feeds 中同名旧包，避免 coremark 重复定义错误
-# 第4参数：pkg=从仓库提取单个插件目录，name=克隆后重命名为包名
+# 第4参数：pkg=提取单包，name=重命名；第5参数=顺带删除 feeds 中同名旧包
 UPDATE_PACKAGE "argon" "sbwml/luci-theme-argon" "openwrt-25.12"
 UPDATE_PACKAGE "kucat" "sirpdboy/luci-theme-kucat" "master"
 UPDATE_PACKAGE "kucat-config" "sirpdboy/luci-app-kucat-config" "master"
@@ -171,7 +170,7 @@ rm -rf ./feeds/packages/v2ray-geodata
 rm -rf ./v2ray-geodata
 cp -r "$WORKSPACE/package/v2ray-geodata" ./
 
-#优先用上游预编译的 dae / honk-core；失败则包自身回退源码编译
+# 预编译核心优先，失败回退源码编译
 if [ -d ./luci-app-daeuniverse ]; then
 	LOCK_FILE="$LOCK_FILE" "$WORKSPACE/Scripts/FetchPrebuiltCores.sh" ./luci-app-daeuniverse ||
 		echo "::warning::预编译核心不可用，dae / honk 将源码编译"
