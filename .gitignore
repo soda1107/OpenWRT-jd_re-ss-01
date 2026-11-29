@@ -8,3 +8,7 @@
 /packages.lock
 /build.log
 /.ccache
+
+# macOS
+.DS_Store
+._*
