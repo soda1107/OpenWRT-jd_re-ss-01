@@ -20,7 +20,6 @@
 | `Scripts/` | `function.sh` 生成配置、`Packages.sh` 插件源、`Handles.sh` 上游修补、`Settings.sh` 固件细节、`AssertConfig.sh` 构建前断言、`FetchPrebuiltCores.sh` 预编译核心、`InitHonkToolchain.sh` honk 工具链 |
 | `package/` | 本地覆盖包（`v2ray-geodata`，固定 Loyalsoldier 规则集） |
 | `files/` | 覆盖进固件的文件（`99-honk-lan-route`：网关直连规则随接口地址自动维护） |
-| `patches/` | 上游补丁（`openssh` 的 `nlist.h` 守卫） |
 | `diy.sh` | 本地编译入口 |
 
 ## 本地编译

@@ -42,17 +42,30 @@ if [ -f "$TS_FILE" ]; then
 	fi
 fi
 
-# openssh 10.6p2 无条件 include <nlist.h>（musl 无此头），仅 10.6.x 生效
-OSSH_DIR="$FEEDS_PATH/packages/net/openssh"
-OSSH_PATCH="$WORKSPACE/patches/openssh/901-nlist-include-guard.patch"
-if [ -d "$OSSH_DIR" ] && [ -f "$OSSH_PATCH" ]; then
-	OSSH_VER="$(sed -n 's/^PKG_VERSION:=//p' "$OSSH_DIR/Makefile" 2>/dev/null | head -n 1 | tr -d '\r[:space:]')"
-	if [ "${OSSH_VER#10.6}" != "$OSSH_VER" ] && ! grep -rqs 'HAVE_NLIST_H' "$OSSH_DIR/patches" 2>/dev/null; then
-		echo " "
-		mkdir -p "$OSSH_DIR/patches"
-		cp -f "$OSSH_PATCH" "$OSSH_DIR/patches/"
-		echo "openssh $OSSH_VER has been fixed!"
+# openssh 10.6p2 的 misc.c 无条件 include <nlist.h>，musl 无此头
+OSSH_MK="$PKG_PATH/feeds/packages/openssh/Makefile"
+if [ ! -f "$OSSH_MK" ]; then
+	echo "::warning::找不到 $OSSH_MK，跳过 openssh 的 nlist.h 修补"
+elif ! grep -qF '<nlist\.h>' "$OSSH_MK"; then
+	echo " "
+	OSSH_HOOK="$OSSH_MK.hook"
+	printf '%s\n' \
+		'define Build/Prepare' \
+		"	\$(call Build/Prepare/Default)" \
+		"	sed -i '/<nlist\.h>/d' \$(PKG_BUILD_DIR)/misc.c" \
+		'endef' >"$OSSH_HOOK"
+	# 钩子必须排在 BuildPackage 求值之前，否则 Build/Prepare 已展开
+	if awk -v hook="$OSSH_HOOK" '
+		BEGIN { while ((getline line < hook) > 0) block = block line "\n" }
+		!done && index($0, "$(eval $(call BuildPackage") == 1 { printf "%s", block; done = 1 }
+		{ print }' "$OSSH_MK" >"$OSSH_HOOK.new" && grep -qF '<nlist\.h>' "$OSSH_HOOK.new"; then
+		cat "$OSSH_HOOK.new" >"$OSSH_MK"
+		echo "openssh nlist.h has been fixed!"
+	else
+		echo "::error::openssh 的 Build/Prepare 钩子写入失败"
+		exit 1
 	fi
+	rm -f "$OSSH_HOOK" "$OSSH_HOOK.new"
 fi
 
 # 网关直连规则随接口地址维护
