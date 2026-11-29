@@ -6,6 +6,7 @@
 [ -d "$PKG_PATH" ] || PKG_PATH="$(pwd)"
 PACKAGE_PATH="$PKG_PATH"
 FEEDS_PATH="$PKG_PATH/../feeds"
+WORKSPACE="${GITHUB_WORKSPACE:-$(dirname "$(dirname "$(realpath "$0")")")}"
 
 
 FIX() {
@@ -38,6 +39,20 @@ if [ -f "$TS_FILE" ]; then
 		echo "tailscale has been fixed!"
 	else
 		echo "tailscale fix failed; continuing!"
+	fi
+fi
+
+#修复 openssh 10.6p2 无条件 include <nlist.h>（musl 无此头，misc.c 编译失败）
+#仅在 10.6.x 生效；上游自带修好后版本变化即自动停用
+OSSH_DIR="$FEEDS_PATH/packages/net/openssh"
+OSSH_PATCH="$WORKSPACE/patches/openssh/901-nlist-include-guard.patch"
+if [ -d "$OSSH_DIR" ] && [ -f "$OSSH_PATCH" ]; then
+	OSSH_VER="$(sed -n 's/^PKG_VERSION:=//p' "$OSSH_DIR/Makefile" 2>/dev/null | head -n 1 | tr -d '\r[:space:]')"
+	if [ "${OSSH_VER#10.6}" != "$OSSH_VER" ] && ! grep -rqs 'HAVE_NLIST_H' "$OSSH_DIR/patches" 2>/dev/null; then
+		echo " "
+		mkdir -p "$OSSH_DIR/patches"
+		cp -f "$OSSH_PATCH" "$OSSH_DIR/patches/"
+		echo "openssh $OSSH_VER has been fixed!"
 	fi
 fi
 
