@@ -171,6 +171,11 @@ rm -rf ./feeds/packages/v2ray-geodata
 rm -rf ./v2ray-geodata
 cp -r "$WORKSPACE/package/v2ray-geodata" ./
 
+#优先用上游预编译的 dae / honk-core；失败则包自身回退源码编译
+if [ -d ./luci-app-daeuniverse ]; then
+	LOCK_FILE="$LOCK_FILE" "$WORKSPACE/Scripts/FetchPrebuiltCores.sh" ./luci-app-daeuniverse ||
+		echo "::warning::预编译核心不可用，dae / honk 将源码编译"
+fi
 
 if [ -f "$WORKSPACE/Scripts/PRIVATE.sh" ]; then
 	echo " "
