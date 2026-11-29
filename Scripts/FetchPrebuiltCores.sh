@@ -49,6 +49,8 @@ asset_url() {
 		grep -- "_$ARCH_LABEL-" | head -n 1 | sed "s|^|https://github.com/$REPO/|"
 }
 
+HONK_FULL="$(sed -n 's/^HONK_SRC_VERSION:=//p' "$REPO_DIR/honk/Makefile" | head -n 1 | tr -d '\r[:space:]')"
+DAE_FULL="$(sed -n 's/^DAE_SRC_VERSION:=//p' "$REPO_DIR/dae/Makefile" | head -n 1 | tr -d '\r[:space:]')"
 HONK_VER="$(pkg_version "$REPO_DIR/honk/Makefile")"
 DAE_VER="$(pkg_version "$REPO_DIR/dae/Makefile")"
 LUCI_VER="$(pkg_version "$REPO_DIR/luci-app-daeuniverse/Makefile")"
@@ -60,6 +62,7 @@ if [ -z "$HONK_VER" ] || [ -z "$DAE_VER" ] || [ -z "$LUCI_VER" ]; then
 fi
 
 HONK_HASH="${HONK_VER##*\~}"
+HONK_REV="${HONK_FULL:0:12}"
 DAE_HASH="${DAE_VER##*\~}"
 WANT_TAG="daeuniverse_${LUCI_VER}-r${LUCI_REL}_honk_${HONK_VER//\~/_}_dae_${DAE_VER//\~/_}"
 
@@ -72,6 +75,56 @@ while read -r t; do
 done < <(curl "${CURL_OPTS[@]}" "https://github.com/$REPO/releases" 2>/dev/null |
 	grep -oE "releases/tag/daeuniverse_[^\"]*" | sed 's|releases/tag/||' | sort -u |
 	grep "$HONK_HASH" | grep "$DAE_HASH")
+
+# 动态冒烟：用 qemu 跑一次 --version，同时验证可执行、架构与版本
+qemu_check() {
+	local path="$1" want="$2" qemu="" out rc
+	for c in qemu-aarch64-static qemu-aarch64; do
+		command -v "$c" >/dev/null 2>&1 && { qemu="$c"; break; }
+	done
+	if [ -z "$qemu" ]; then
+		echo "::notice::没有 qemu-aarch64-static，跳过动态校验"
+		return 0
+	fi
+	out="$("$qemu" "$path" --version 2>&1)"
+	rc=$?
+	if [ "$rc" -ne 0 ]; then
+		echo "::warning::qemu 运行失败 rc=$rc：$(printf '%s' "$out" | head -3)"
+		return 1
+	fi
+	if ! printf '%s' "$out" | grep -qi "$want"; then
+		echo "::warning::版本输出不含 $want：$(printf '%s' "$out" | head -1)"
+		return 1
+	fi
+	echo "动态校验通过：$(printf '%s' "$out" | head -1)"
+	return 0
+}
+
+# 静态指纹；strings 一次性落盘再匹配（避免 grep -q 提前退出触发 SIGPIPE 干扰 pipefail）
+verify_honk() {
+	local p="$1" strs rc=0
+	strs="$(mktemp)"
+	strings -a "$p" >"$strs" 2>/dev/null || true
+	grep -q 'aarch64-unknown-linux-musl' "$strs" || { echo "::warning::honk 目标三元组不是 aarch64 musl"; rc=1; }
+	grep -q 'x86_64-unknown-linux-musl' "$strs" && { echo "::warning::honk 里出现 x86_64 三元组"; rc=1; }
+	[ -n "$HONK_REV" ] && ! grep -q "$HONK_REV" "$strs" && { echo "::warning::honk 不含 commit $HONK_REV"; rc=1; }
+	rm -f "$strs"
+	[ "$rc" -eq 0 ] || return 1
+	qemu_check "$p" "$HONK_HASH"
+}
+
+verify_dae() {
+	local p="$1" strs rc=0
+	strs="$(mktemp)"
+	strings -a "$p" >"$strs" 2>/dev/null || true
+	grep -q "$DAE_HASH" "$strs" || { echo "::warning::dae 不含 commit $DAE_HASH"; rc=1; }
+	rm -f "$strs"
+	[ "$rc" -eq 0 ] || return 1
+	if command -v go >/dev/null 2>&1; then
+		go version -m "$p" 2>/dev/null | grep -q 'GOARCH=arm64' || { echo "::warning::dae 的 GOARCH 不是 arm64"; return 1; }
+	fi
+	qemu_check "$p" "$DAE_HASH"
+}
 
 fetch_one() {
 	local name="$1" bin="$2" out="$3" tag url tmp
@@ -90,6 +143,11 @@ fetch_one() {
 			continue
 		fi
 		rm -f "$tmp"
+		if ! "verify_$name" "$out"; then
+			rm -f "$out"
+			echo "::warning::$name 校验未通过（$tag），回退源码编译"
+			continue
+		fi
 		local sha
 		sha="$(sha256_of "$out")"
 		echo "$name OK：$(du -h "$out" | cut -f1) sha256=$sha"

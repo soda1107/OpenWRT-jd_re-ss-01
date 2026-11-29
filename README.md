@@ -17,7 +17,7 @@
 | --- | --- |
 | `.github/workflows/` | `WRT-CORE` 公用核心、`QCA-6.18-VIKINGYFY` 调用方、`Auto-Clean` 月度触发、`Lint` 静态检查 |
 | `Config/` | `GENERAL.txt` 通用配置 + 设备配置 |
-| `Scripts/` | `function.sh` 生成配置、`Packages.sh` 插件源、`Handles.sh` 上游修补、`Settings.sh` 固件细节、`AssertConfig.sh` 构建前断言、`InitHonkToolchain.sh` honk 工具链 |
+| `Scripts/` | `function.sh` 生成配置、`Packages.sh` 插件源、`Handles.sh` 上游修补、`Settings.sh` 固件细节、`AssertConfig.sh` 构建前断言、`FetchPrebuiltCores.sh` 预编译核心、`InitHonkToolchain.sh` honk 工具链 |
 | `package/` | 本地覆盖包（`v2ray-geodata`，固定 Loyalsoldier 规则集） |
 | `diy.sh` | 本地编译入口 |
 

@@ -105,7 +105,7 @@ jobs:
           sudo -E apt -yqq autoremove --purge
           sudo -E apt -yqq autoclean
           sudo -E apt -yqq clean
-          sudo -E apt -yqq install dos2unix libfuse-dev sparse
+          sudo -E apt -yqq install dos2unix libfuse-dev sparse qemu-user-static
           sudo bash -c 'set -o pipefail; curl -fsSL --retry 3 --retry-delay 5 https://build-scripts.immortalwrt.org/init_build_environment.sh | bash'
           sudo -E systemctl daemon-reload
           sudo -E timedatectl set-timezone "Asia/Shanghai"
@@ -340,6 +340,16 @@ jobs:
             done
           fi
           exit 1
+
+      - name: Report Core Source
+        if: env.WRT_TEST != 'true'
+        run: |
+          MARK="$(grep -o 'using prebuilt [a-z-]*' build.log 2>/dev/null | sort -u | tr '\n' ' ')"
+          if [ -n "$MARK" ]; then
+            echo "::notice::核心使用预编译二进制：$MARK"
+          else
+            echo "::notice::未见预编译标记，核心为本机源码编译（或命中缓存未重编）"
+          fi
 
       - name: Upload Build Logs
         if: failure()
