@@ -29,7 +29,7 @@ CONFIG_PACKAGE_v2ray-geoip
 CONFIG_PACKAGE_v2ray-geosite
 CONFIG_PACKAGE_luci-theme-$THEME
 CONFIG_PACKAGE_luci-app-$THEME-config
-CONFIG_PACKAGE_luci-theme-aurora
+CONFIG_PACKAGE_luci-theme-footstrap
 "
 for sym in $REQUIRED; do
 	if has_sym "$sym=y"; then

@@ -90,8 +90,15 @@ UPDATE_PACKAGE "kucat-config" "sirpdboy/luci-app-kucat-config" "master"
 UPDATE_PACKAGE "noobwrt" "nooblk-98/luci-theme-noobwrt" "master"
 UPDATE_PACKAGE "shadcn" "eamonxg/luci-theme-shadcn" "main"
 UPDATE_PACKAGE "theme-fluent" "LazuliKao/luci-theme-fluent" "main"
-#aurora 默认分支是 master
-UPDATE_PACKAGE "aurora" "eamonxg/luci-theme-aurora" "master"
+UPDATE_PACKAGE "footstrap" "VizzleTF/luci-theme-footstrap" "main"
+# footstrap 的包在仓库子目录里，且与仓库同名，pkg 模式会因自拷贝失败，只能手工提出来
+if [ -d ./luci-theme-footstrap/luci-theme-footstrap ]; then
+	rm -rf ./footstrap.tmp
+	mv ./luci-theme-footstrap ./footstrap.tmp &&
+		mv ./footstrap.tmp/luci-theme-footstrap ./luci-theme-footstrap &&
+		rm -rf ./footstrap.tmp ||
+		echo "::error::footstrap 包目录提取失败"
+fi
 
 UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
 UPDATE_PACKAGE "nikki" "nikkinikki-org/OpenWrt-nikki" "main"
