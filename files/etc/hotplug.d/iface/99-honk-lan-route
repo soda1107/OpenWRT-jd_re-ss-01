@@ -42,32 +42,22 @@ wait_v6() {
 }
 wait_v6
 
-FOUND=
-BARE=
-QUOTED=
-for d in "$LAN_DEV" "$(wan_dev)"; do
-	[ -n "$d" ] || continue
-	for a in $(dev_addrs "$d" | sort -u); do
-		case "$QUOTED" in *"'$a'"*) continue ;; esac
-		FOUND=1
-		BARE="$BARE, $a"
-		QUOTED="$QUOTED, '$a'"
-	done
-done
-[ -n "$FOUND" ] || { log "no global address yet, skipped"; exit 0; }
-
 CHANGED=0
 update_file() {
 	[ -f "$1" ] || return 0
 	grep -qxF -- "$2" "$1" && return 0
 	tmp="$1.tmp.$$"
+	# 有锚行就原地替换，避免规则顺序被搬动；完全没有锚行时才补在第一条 pname 之后
 	if awk -v new="$2" '
-		/^[[:space:]]*dip\(.*fe80::\/10.*!dport\(53\).*->[[:space:]]*direct\(must\)/ {
-			if (!done) { print new; done = 1 }
-			next
+		{ line[NR] = $0
+		  if (!anchor && $0 ~ /^[[:space:]]*dip\(.*fe80::\/10.*direct\(must\)/) anchor = NR
+		  if (!pname && $0 ~ /^[[:space:]]*pname\(/) pname = NR }
+		END {
+		  for (i = 1; i <= NR; i++) {
+			print (i == anchor ? new : line[i])
+			if (!anchor && i == pname) print new
+		  }
 		}
-		{ print }
-		!done && /^[[:space:]]*pname\(/ { print new; done = 1 }
 	' "$1" > "$tmp" && grep -qxF -- "$2" "$tmp"; then
 		cat "$tmp" > "$1"   # 覆盖写保留 inode 与 600 权限
 		log "updated $1"
@@ -78,11 +68,39 @@ update_file() {
 	rm -f "$tmp"
 }
 
-# honk 不剥离引号，值必须裸写；dae 的 :: 不加引号会被词法器切断
-update_file "$BASE/honk/config.d/route.dae" "    dip(fe80::/10$BARE) && !dport(53) -> direct(must)"
-update_file "$BASE/dae/config.d/routing.dae" "    dip('fe80::/10'$QUOTED) && !dport(53) -> direct(must)"
+# 计算当前接口地址并整行替换两边的规则；返回 1 表示还没有 global 地址
+apply_rule() {
+	local before=$CHANGED found= bare= quoted= seen=
+	for d in "$LAN_DEV" "$(wan_dev)"; do
+		[ -n "$d" ] || continue
+		for a in $(dev_addrs "$d" | sort -u); do
+			case " $seen " in *" $a "*) continue ;; esac
+			seen="$seen $a"
+			found=1
+			bare="$bare, $a"
+			# dae 只需要给含 :: 的值加引号，v4 加引号反而可能被它判为语法错
+			case "$a" in
+			*:*) quoted="$quoted, '$a'" ;;
+			*) quoted="$quoted, $a" ;;
+			esac
+		done
+	done
+	[ -n "$found" ] || return 1
+	# honk 不剥离引号，值必须裸写；dae 的 :: 不加引号会被词法器切断
+	update_file "$BASE/honk/config.d/route.dae" "    dip(fe80::/10$bare) && !dport(53) -> direct(must)"
+	update_file "$BASE/dae/config.d/routing.dae" "    dip('fe80::/10'$quoted) && !dport(53) -> direct(must)"
+	[ "$CHANGED" = "$before" ] || log "targets:${bare#, }"
+}
+
+apply_rule || { log "no global address yet, skipped"; exit 0; }
+# PD 换前缀时事件常早于地址落地，隔几秒再算一次；并发事件被锁挡掉时也由这轮兜住
+sleep 3
+apply_rule || true
 
 [ "$CHANGED" -eq 0 ] && { log "rule unchanged"; exit 0; }
+
+# deploy.sh 推完配置会就地重算地址，但要不要立刻生效仍由人决定
+[ -n "${HONK_LAN_ROUTE_NO_RELOAD:-}" ] && { log "updated, reload skipped"; exit 0; }
 
 if /etc/init.d/daeuniverse running 2>/dev/null; then
 	/etc/init.d/daeuniverse hot_reload >/dev/null 2>&1 && log "reload sent" || log "reload FAILED"
