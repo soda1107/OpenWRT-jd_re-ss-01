@@ -1,0 +1,37 @@
+#!/bin/sh /etc/rc.common
+# honk / dae 的面板读自己 cgroup 的 memory.current，而内核只是编入了 memory 控制器、
+# procd 没往 subtree_control 里 enable，这里逐级打开。
+
+START=95
+
+enable_memory() {
+	local dir="$1"
+
+	# 控制器在这个 cgroup 里可用才谈得上给子级开
+	case " $(cat "$dir/cgroup.controllers" 2>/dev/null) " in
+	*" memory "*) ;;
+	*) return 1 ;;
+	esac
+
+	# 自己有进程的 cgroup 不能给子级开控制器
+	[ -s "$dir/cgroup.procs" ] && return 1
+
+	echo "+memory" >"$dir/cgroup.subtree_control" 2>/dev/null
+}
+
+start() {
+	[ -d /sys/fs/cgroup/services ] || return 0
+
+	# 根 cgroup 不受"不能有进程"的限制
+	echo "+memory" >/sys/fs/cgroup/cgroup.subtree_control 2>/dev/null
+	enable_memory /sys/fs/cgroup/services
+
+	# 已经在跑的服务（dnsmasq 等）顺手也开上
+	for dir in /sys/fs/cgroup/services/*/; do
+		enable_memory "${dir%/}"
+	done
+
+	# daeuniverse 紧随其后启动，父 cgroup 先建好，实例从出生起就记在自己名下
+	mkdir -p /sys/fs/cgroup/services/daeuniverse
+	enable_memory /sys/fs/cgroup/services/daeuniverse
+}
