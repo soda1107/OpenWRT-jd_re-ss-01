@@ -83,7 +83,7 @@ UPDATE_PACKAGE() {
 	fi
 }
 
-# 第4参数：pkg=提取单包，name=重命名；第5参数=顺带删除 feeds 中同名旧包
+# 第4参数 pkg=提取单包 / name=重命名；第5参数=顺带删 feeds 同名旧包
 UPDATE_PACKAGE "argon" "sbwml/luci-theme-argon" "openwrt-25.12"
 UPDATE_PACKAGE "kucat" "sirpdboy/luci-theme-kucat" "master"
 UPDATE_PACKAGE "kucat-config" "sirpdboy/luci-app-kucat-config" "master"
@@ -91,7 +91,7 @@ UPDATE_PACKAGE "noobwrt" "nooblk-98/luci-theme-noobwrt" "master"
 UPDATE_PACKAGE "shadcn" "eamonxg/luci-theme-shadcn" "main"
 UPDATE_PACKAGE "theme-fluent" "LazuliKao/luci-theme-fluent" "main"
 UPDATE_PACKAGE "footstrap" "VizzleTF/luci-theme-footstrap" "main"
-# footstrap 的包在仓库子目录里，且与仓库同名，pkg 模式会因自拷贝失败，只能手工提出来
+# footstrap 的包在子目录里且与仓库同名，pkg 模式会自拷贝失败，需手工提取
 if [ -d ./luci-theme-footstrap/luci-theme-footstrap ]; then
 	rm -rf ./footstrap.tmp
 	mv ./luci-theme-footstrap ./footstrap.tmp &&
@@ -127,13 +127,13 @@ UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac sing-bo
 #UPDATE_PACKAGE "vnt" "lmq8267/luci-app-vnt" "main"
 UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
 
-# 掏空会顶掉 dnsmasq 上游的 DNS 遮罩，并在起实例前打开内存控制器（见 /etc/init.d/cgroup-memory）
+# 掏空会顶掉 dnsmasq 上游的 DNS 遮罩，并在起实例前打开内存控制器
 DAEU_INIT=./luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse
 if [ -f "$DAEU_INIT" ]; then
 	awk '
 		/^[[:space:]]*(hijack|restore)_resolv_conf\(\)[[:space:]]*\{[[:space:]]*$/ {
 			print
-			print "    return 0  # 不接管 /tmp/resolv.conf，dnsmasq 的上游交给 netifd"
+			print "    return 0  # 不接管 /tmp/resolv.conf，dnsmasq 上游归 netifd"
 			skip = 1
 			next
 		}
@@ -146,61 +146,18 @@ if [ -f "$DAEU_INIT" ]; then
 			next
 		}
 		/^[[:space:]]*procd_open_instance "\$CONF"$/ && !done {
-			print "    [ -x /etc/init.d/cgroup-memory ] && /etc/init.d/cgroup-memory start"
+			print "    [ -x /usr/libexec/cgroup-memory ] && /usr/libexec/cgroup-memory"
 			done = 1
 		}
 		{ print }
 	' "$DAEU_INIT" >"$DAEU_INIT.new" && mv "$DAEU_INIT.new" "$DAEU_INIT"
 	if [ "$(grep -c '不接管 /tmp/resolv.conf' "$DAEU_INIT")" -ne 2 ] ||
-		! grep -q 'cgroup-memory start' "$DAEU_INIT"; then
+		! grep -q 'libexec/cgroup-memory' "$DAEU_INIT"; then
 		echo "::error::luci-app-daeuniverse 的 init 打补丁失败 —— 上游结构变了，DNS 遮罩/内存面板都没生效"
 	fi
 else
 	echo "::error::找不到 $DAEU_INIT —— luci-app-daeuniverse 的 init 补丁没打上"
 fi
-
-UPDATE_VERSION() {
-	local PKG_NAME=$1
-	local PKG_MARK=${2:-false}
-	local PKG_FILES=$(find ./ ../feeds/packages/ -maxdepth 3 -type f -wholename "*/$PKG_NAME/Makefile")
-
-	if [ -z "$PKG_FILES" ]; then
-		echo "$PKG_NAME not found!"
-		return
-	fi
-
-	echo -e "\n$PKG_NAME version update has started!"
-
-	for PKG_FILE in $PKG_FILES; do
-		local PKG_REPO=$(grep -Po "PKG_SOURCE_URL:=https://.*github.com/\K[^/]+/[^/]+(?=.*)" $PKG_FILE)
-		local PKG_TAG=$(curl -sL "https://api.github.com/repos/$PKG_REPO/releases" | jq -r "map(select(.prerelease == $PKG_MARK)) | first | .tag_name")
-
-		local OLD_VER=$(grep -Po "PKG_VERSION:=\K.*" "$PKG_FILE")
-		local OLD_URL=$(grep -Po "PKG_SOURCE_URL:=\K.*" "$PKG_FILE")
-		local OLD_FILE=$(grep -Po "PKG_SOURCE:=\K.*" "$PKG_FILE")
-		local OLD_HASH=$(grep -Po "PKG_HASH:=\K.*" "$PKG_FILE")
-
-		local PKG_URL=$([[ "$OLD_URL" == *"releases"* ]] && echo "${OLD_URL%/}/$OLD_FILE" || echo "${OLD_URL%/}")
-
-		local NEW_VER=$(echo $PKG_TAG | sed -E 's/[^0-9]+/\./g; s/^\.|\.$//g')
-		local NEW_URL=$(echo $PKG_URL | sed "s/\$(PKG_VERSION)/$NEW_VER/g; s/\$(PKG_NAME)/$PKG_NAME/g")
-		local NEW_HASH=$(curl -sL "$NEW_URL" | sha256sum | cut -d ' ' -f 1)
-
-		echo "old version: $OLD_VER $OLD_HASH"
-		echo "new version: $NEW_VER $NEW_HASH"
-
-		if [[ "$NEW_VER" =~ ^[0-9].* ]] && dpkg --compare-versions "$OLD_VER" lt "$NEW_VER"; then
-			sed -i "s/PKG_VERSION:=.*/PKG_VERSION:=$NEW_VER/g" "$PKG_FILE"
-			sed -i "s/PKG_HASH:=.*/PKG_HASH:=$NEW_HASH/g" "$PKG_FILE"
-			echo "$PKG_FILE version has been updated!"
-		else
-			echo "$PKG_FILE version is already the latest!"
-		fi
-	done
-}
-
-#UPDATE_VERSION "软件包名" "测试版，true，可选，默认为否"
-#UPDATE_VERSION "sing-box"
 
 rm -rf ../feeds/luci/applications/luci-app-{passwall*,mosdns,dockerman,bypass*}
 # feeds 目录在 package/ 下是软链，需同步清理
@@ -209,13 +166,12 @@ rm -rf ../feeds/packages/net/v2ray-geodata
 rm -rf ./feeds/packages/net/v2ray-geodata
 rm -rf ./feeds/packages/v2ray-geodata
 rm -rf ./v2ray-geodata
-# feeds 的 dae 是上游版（无 api 段），与 kdae 同名，谁生效取决于扫描顺序
+# feeds 的 dae 与 kdae 同名，谁生效取决于扫描顺序
 rm -rf ../feeds/packages/net/dae
 rm -rf ./feeds/packages/net/dae
 rm -f ./feeds/packages/dae
 cp -r "$WORKSPACE/package/v2ray-geodata" ./
 
-# 预编译核心优先，失败回退源码编译
 if [ -d ./luci-app-daeuniverse ]; then
 	LOCK_FILE="$LOCK_FILE" "$WORKSPACE/Scripts/FetchPrebuiltCores.sh" ./luci-app-daeuniverse ||
 		echo "::warning::预编译核心不可用，dae / honk 将源码编译"

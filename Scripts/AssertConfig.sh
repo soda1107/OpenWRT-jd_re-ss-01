@@ -1,6 +1,5 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# 断言核心插件与 eBPF 前置条件（cwd 为源码树根）
 
 set -uo pipefail
 
@@ -68,14 +67,17 @@ else
 	fail=$((fail + 1))
 fi
 
-echo "===== 3) 网关直连 hotplug 已注入 ====="
-HOTPLUG="package/luci-app-daeuniverse/luci-app-daeuniverse/root/etc/hotplug.d/iface/99-honk-lan-route"
-if [ -x "$HOTPLUG" ]; then
-	echo "  OK    $HOTPLUG"
-else
-	echo "::error::$HOTPLUG 缺失或不可执行 —— Handles.sh 没注入成功，honk 的网关直连规则不会自动维护"
-	fail=$((fail + 1))
-fi
+echo "===== 3) 随包注入的文件已就位 ====="
+for f in \
+	"package/luci-app-daeuniverse/luci-app-daeuniverse/root/etc/hotplug.d/iface/99-honk-lan-route" \
+	"package/luci-app-daeuniverse/luci-app-daeuniverse/root/usr/libexec/cgroup-memory"; do
+	if [ -x "$f" ]; then
+		echo "  OK    $f"
+	else
+		echo "::error::$f 缺失或不可执行 —— Handles.sh 没注入成功"
+		fail=$((fail + 1))
+	fi
+done
 
 echo "===== 4) dae 必须是 kdae（带 api 段）====="
 # feeds 的同名 dae 是上游版（无 api 段），会让 dae 核心起不来

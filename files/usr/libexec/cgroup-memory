@@ -1,0 +1,22 @@
+#!/bin/sh
+# procd 只建 cgroup、不开控制器，honk / dae 的内存面板读不到 memory.current；
+# 起实例前把 root → services → daeuniverse 逐级打开（由 init 在 procd_open_instance 之前调用）。
+
+[ -d /sys/fs/cgroup/services ] || exit 0
+
+# 根 cgroup 不受"不能有进程"限制
+echo +memory >/sys/fs/cgroup/cgroup.subtree_control 2>/dev/null
+
+enable_memory() {
+	case " $(cat "$1/cgroup.controllers" 2>/dev/null) " in
+	*" memory "*) ;;
+	*) return 0 ;;
+	esac
+	# 有进程的 cgroup 不能给子级开控制器
+	[ -s "$1/cgroup.procs" ] && return 0
+	echo +memory >"$1/cgroup.subtree_control" 2>/dev/null
+}
+
+enable_memory /sys/fs/cgroup/services
+mkdir -p /sys/fs/cgroup/services/daeuniverse
+enable_memory /sys/fs/cgroup/services/daeuniverse

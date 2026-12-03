@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 VIKINGYFY
 
-# 以 cwd=./wrt/package/ 调用，用绝对路径避免守卫静默跳过
-[ -d "$PKG_PATH" ] || PKG_PATH="$(pwd)"
-PACKAGE_PATH="$PKG_PATH"
-FEEDS_PATH="$PKG_PATH/../feeds"
+# 以 cwd=./wrt/package/ 调用
+PACKAGE_PATH="$(pwd)"
+FEEDS_PATH="$PACKAGE_PATH/../feeds"
 WORKSPACE="${GITHUB_WORKSPACE:-$(dirname "$(dirname "$(realpath "$0")")")}"
 
 
@@ -31,7 +30,6 @@ FIX "theme-argon" "$PACKAGE_PATH/luci-theme-argon" sed -i \
 FIX "mini-diskmanager" "$PACKAGE_PATH/luci-app-mini-diskmanager" sed -i "s/services/system/g" \
 	"$PACKAGE_PATH/luci-app-mini-diskmanager/luci-app-mini-diskmanager/root/usr/share/luci/menu.d/luci-app-mini-diskmanager.json"
 
-#修复TailScale配置文件冲突
 TS_FILE="$(find "$FEEDS_PATH/packages" -maxdepth 3 -type f -wholename '*/tailscale/Makefile' -print -quit 2>/dev/null)"
 if [ -f "$TS_FILE" ]; then
 	echo " "
@@ -43,7 +41,7 @@ if [ -f "$TS_FILE" ]; then
 fi
 
 # openssh 10.6p2 的 misc.c 无条件 include <nlist.h>，musl 无此头
-OSSH_MK="$PKG_PATH/feeds/packages/openssh/Makefile"
+OSSH_MK="$PACKAGE_PATH/feeds/packages/openssh/Makefile"
 if [ ! -f "$OSSH_MK" ]; then
 	echo "::warning::找不到 $OSSH_MK，跳过 openssh 的 nlist.h 修补"
 elif ! grep -qF '<nlist\.h>' "$OSSH_MK"; then
@@ -68,21 +66,22 @@ elif ! grep -qF '<nlist\.h>' "$OSSH_MK"; then
 	rm -f "$OSSH_HOOK" "$OSSH_HOOK.new"
 fi
 
-# 网关直连规则随接口地址维护
+# hotplug 与 cgroup-memory 随 daeuniverse 包进固件
 HONK_HOTPLUG_SRC="$WORKSPACE/files/etc/hotplug.d/iface/99-honk-lan-route"
+CGROUP_MEM_SRC="$WORKSPACE/files/usr/libexec/cgroup-memory"
 DAEU_ROOT="$PACKAGE_PATH/luci-app-daeuniverse/luci-app-daeuniverse/root"
-if [ -d "$DAEU_ROOT" ] && [ -f "$HONK_HOTPLUG_SRC" ]; then
+if [ -d "$DAEU_ROOT" ]; then
 	echo " "
-	if mkdir -p "$DAEU_ROOT/etc/hotplug.d/iface" &&
-		install -m 755 "$HONK_HOTPLUG_SRC" "$DAEU_ROOT/etc/hotplug.d/iface/99-honk-lan-route"; then
-		echo "honk-lan-route hotplug has been installed!"
+	if mkdir -p "$DAEU_ROOT/etc/hotplug.d/iface" "$DAEU_ROOT/usr/libexec" &&
+		install -m 755 "$HONK_HOTPLUG_SRC" "$DAEU_ROOT/etc/hotplug.d/iface/99-honk-lan-route" &&
+		install -m 755 "$CGROUP_MEM_SRC" "$DAEU_ROOT/usr/libexec/cgroup-memory"; then
+		echo "honk-lan-route hotplug and cgroup-memory helper have been installed!"
 	else
-		echo "::error::honk-lan-route hotplug 安装失败"
+		echo "::error::honk-lan-route hotplug / cgroup-memory 安装失败"
 		exit 1
 	fi
 fi
 
-#修复miniupnpd的失效补丁
 MINIUPNPD_DIR="$FEEDS_PATH/packages/net/miniupnpd"
 MINIUPNPD_MK="$MINIUPNPD_DIR/Makefile"
 MINIUPNPD_BAD_020_SHA="4e0f8ddf58cb130044a5f3b92bdf3a8859f8c15e0edbcbcb2b8df42f99e41da1"
