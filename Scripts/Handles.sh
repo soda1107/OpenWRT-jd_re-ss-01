@@ -27,6 +27,12 @@ FIX "theme-argon" "$PACKAGE_PATH/luci-theme-argon" sed -i \
 	"s/primary '.*'/primary '#31a1a1'/g; s/'0.2'/'0.5'/g; s/'none'/'bing'/g; s/'600'/'normal'/g" \
 	"$PACKAGE_PATH/luci-theme-argon/luci-app-argon-config/root/etc/config/argon"
 
+# gnutls 的 TPM2 自动探测会拉未声明的 TSS2 依赖
+GNUTLS_MK="$FEEDS_PATH/packages/libs/gnutls/Makefile"
+if [ -f "$GNUTLS_MK" ] && ! grep -q -- '--without-tpm2' "$GNUTLS_MK"; then
+	FIX "gnutls" "$FEEDS_PATH/packages/libs/gnutls" sed -i '/package.mk/a CONFIGURE_ARGS += --without-tpm2' "$GNUTLS_MK"
+fi
+
 FIX "mini-diskmanager" "$PACKAGE_PATH/luci-app-mini-diskmanager" sed -i "s/services/system/g" \
 	"$PACKAGE_PATH/luci-app-mini-diskmanager/luci-app-mini-diskmanager/root/usr/share/luci/menu.d/luci-app-mini-diskmanager.json"
 

@@ -5,10 +5,11 @@
 ## 固件
 
 - 设备：京东云亚瑟 AX1800 Pro（`jdcloud_re-ss-01`，ipq60xx / qualcommax，eMMC）
-- 源码：https://github.com/VIKINGYFY/immortalwrt （`main`）
+- 源码：https://github.com/VIKINGYFY/immortalwrt （`owrt`）
 - 流水线：`QCA-6.18-VIKINGYFY`（配置 `IPQ60XX-NOWIFI`）调用公用核心 `WRT-CORE`
 - 触发：每月 1 号 `Auto-Clean` 完成后自动编译，也可手动运行（可选参数 `PACKAGE` 临时加插件、`TEST` 只生成配置不编译）
 - 插件：daeuniverse（honk / dae 双核心，优先取上游预编译二进制，缺失时才源码编译）、argon / footstrap 主题、`v2ray-geoip` / `v2ray-geosite`
+- 加速：`owrt` 分支的树内 EDMA + PPE 硬件 flow offload（`files/etc/uci-defaults/99-ppe-offload` 首启打开 `flow_offloading` 与 `flow_offloading_hw`；代理流走 `daens` netns，不在 PPE 的 init_net 范围内）
 - 本机需更换分区表与 U-Boot，方法见恩山帖子：https://www.right.com.cn/forum/thread-8402269-1-1.html
 
 ## 目录

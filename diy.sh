@@ -2,7 +2,7 @@
 # 编译前需先 sudo Scripts/InitHonkToolchain.sh 装 honk 交叉编译工具链
 
 WRT_REPO='https://github.com/VIKINGYFY/immortalwrt'
-WRT_BRANCH='main'
+WRT_BRANCH='owrt'
 
 if [ -n "$1" ]; then
     filename=$(basename "$1")

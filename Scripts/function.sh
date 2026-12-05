@@ -76,7 +76,7 @@ EOF
 }
 function remove_wifi() {
   local target=$1
-  local wifi_pkg_pattern='wpad-[^ ]*|hostapd-[^ ]*|kmod-ath|kmod-ath10k|kmod-ath10k-[^ ]*|kmod-ath11k|kmod-ath11k-[^ ]*|kmod-mac80211|kmod-cfg80211|ath10k-firmware-[^ ]*|ath11k-firmware-[^ ]*|ipq-wifi-[^ ]*'
+  local wifi_pkg_pattern='wpad-[^ ]*|hostapd-[^ ]*|kmod-ath|kmod-ath10k|kmod-ath10k-[^ ]*|kmod-ath11k|kmod-ath11k-[^ ]*|kmod-mac80211|kmod-cfg80211|ath10k-firmware-[^ ]*|ath11k-firmware-[^ ]*|kmod-nss-wifi-drv|nss-wifi-drv|nss-firmware|ipq-wifi-[^ ]*'
   sed -i -E ":again; s/(^|[[:space:]])-?(${wifi_pkg_pattern})([[:space:]]|$)/ /g; t again; s/[[:space:]]+$//" ./target/linux/qualcommax/Makefile
   sed -i -E ":again; s/(^|[[:space:]])-?(${wifi_pkg_pattern})([[:space:]]|$)/ /g; t again; s/[[:space:]]+$//" ./target/linux/qualcommax/${target}/target.mk
   sed -i -E ":again; s/(^|[[:space:]])-?(${wifi_pkg_pattern})([[:space:]]|$)/ /g; t again; s/[[:space:]]+$//" ./target/linux/qualcommax/image/${target}.mk
@@ -109,9 +109,15 @@ function generate_config() {
     remove_wifi $target
   fi
 
-  set_nss_driver $config_file
+  # NSS 只在老分支（main）存在；owrt 起用树内 PPE 卸载，这套符号已消失
+  if [ -d "package/qca-nss/qca-nss-drv" ]; then
+    set_nss_driver $config_file
+  fi
   cat_ebpf_config $config_file
-  enable_skb_recycler $config_file
+  # SKB_RECYCLER 是 NSS 时代的内核选项，owrt 上已无此符号
+  if grep -q "KERNEL_SKB_RECYCLER" config/Config-kernel.in 2>/dev/null; then
+    enable_skb_recycler $config_file
+  fi
   set_kernel_size
   cat_kernel_config "target/linux/qualcommax/${target}/config-default"
 }

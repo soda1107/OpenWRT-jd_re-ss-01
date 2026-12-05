@@ -1,0 +1,8 @@
+#!/bin/sh
+# PPE 硬件 flow offload：先建软件 flowtable，PPE 才会接管；只作用于 init_net，代理流不受影响
+
+uci -q set firewall.@defaults[0].flow_offloading='1'
+uci -q set firewall.@defaults[0].flow_offloading_hw='1'
+uci -q commit firewall
+
+exit 0

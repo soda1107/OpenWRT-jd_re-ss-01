@@ -58,7 +58,9 @@ if [ -f "$KFRAG" ]; then
 		'CONFIG_KPROBES=y' \
 		'CONFIG_KPROBE_EVENTS=y' \
 		'CONFIG_CGROUP_BPF=y' \
-		'CONFIG_CGROUPS=y'; do
+		'CONFIG_CGROUPS=y' \
+		'CONFIG_QCOM_EDMA=y' \
+		'CONFIG_QCOM_80211AX_PPE=y'; do
 		if grep -qxE "$pat" "$KFRAG"; then
 			echo "  OK    $pat"
 		else
@@ -74,7 +76,8 @@ fi
 echo "===== 3) 仓库 files/ 已同步进源码树 ====="
 for f in \
 	files/etc/hotplug.d/iface/99-honk-lan-route \
-	files/usr/libexec/cgroup-memory; do
+	files/usr/libexec/cgroup-memory \
+	files/etc/uci-defaults/99-ppe-offload; do
 	if [ -x "$f" ]; then
 		echo "  OK    $f"
 	else
@@ -114,7 +117,8 @@ has_sym "# CONFIG_OPENSSL_ENGINE is not set" ||
 	echo "::warning::CONFIG_OPENSSL_ENGINE 仍被打开，openssh 会走 --with-ssl-engine"
 
 if [[ "${WRT_CONFIG:-}" == *"NOWIFI"* ]]; then
-	for sym in CONFIG_PACKAGE_wpad-openssl CONFIG_PACKAGE_hostapd-common CONFIG_PACKAGE_kmod-ath11k; do
+	for sym in CONFIG_PACKAGE_wpad-openssl CONFIG_PACKAGE_hostapd-common CONFIG_PACKAGE_kmod-ath11k \
+		CONFIG_PACKAGE_kmod-nss-wifi-drv; do
 		if has_sym "$sym=y"; then
 			echo "::warning::$WRT_CONFIG 是 NOWIFI 配置，但 $sym 仍被启用（remove_wifi 可能没覆盖到）"
 		fi
