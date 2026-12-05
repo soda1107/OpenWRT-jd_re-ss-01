@@ -66,20 +66,14 @@ elif ! grep -qF '<nlist\.h>' "$OSSH_MK"; then
 	rm -f "$OSSH_HOOK" "$OSSH_HOOK.new"
 fi
 
-# hotplug 与 cgroup-memory 随 daeuniverse 包进固件
-HONK_HOTPLUG_SRC="$WORKSPACE/files/etc/hotplug.d/iface/99-honk-lan-route"
-CGROUP_MEM_SRC="$WORKSPACE/files/usr/libexec/cgroup-memory"
-DAEU_ROOT="$PACKAGE_PATH/luci-app-daeuniverse/luci-app-daeuniverse/root"
-if [ -d "$DAEU_ROOT" ]; then
+# 仓库 files/ 整棵同步进源码树的 files/，OpenWrt 会在镜像阶段覆盖进 rootfs
+FILES_DST="$PACKAGE_PATH/../files"
+if mkdir -p "$FILES_DST" && cp -Rp "$WORKSPACE/files/." "$FILES_DST/"; then
 	echo " "
-	if mkdir -p "$DAEU_ROOT/etc/hotplug.d/iface" "$DAEU_ROOT/usr/libexec" &&
-		install -m 755 "$HONK_HOTPLUG_SRC" "$DAEU_ROOT/etc/hotplug.d/iface/99-honk-lan-route" &&
-		install -m 755 "$CGROUP_MEM_SRC" "$DAEU_ROOT/usr/libexec/cgroup-memory"; then
-		echo "honk-lan-route hotplug and cgroup-memory helper have been installed!"
-	else
-		echo "::error::honk-lan-route hotplug / cgroup-memory 安装失败"
-		exit 1
-	fi
+	echo "workspace files/ synced to $(cd "$FILES_DST" && pwd)"
+else
+	echo "::error::同步 $WORKSPACE/files 到 $FILES_DST 失败"
+	exit 1
 fi
 
 MINIUPNPD_DIR="$FEEDS_PATH/packages/net/miniupnpd"

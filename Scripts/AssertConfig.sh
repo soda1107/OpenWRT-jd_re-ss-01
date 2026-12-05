@@ -27,9 +27,13 @@ CONFIG_HONK_USE_KERNEL_BTF
 CONFIG_PACKAGE_v2ray-geoip
 CONFIG_PACKAGE_v2ray-geosite
 CONFIG_PACKAGE_luci-theme-$THEME
-CONFIG_PACKAGE_luci-app-$THEME-config
 CONFIG_PACKAGE_luci-theme-footstrap
 "
+# argon 才有配套的 -config 包，换主题时不该误报
+if [ "$THEME" = "argon" ]; then
+	REQUIRED="$REQUIRED
+CONFIG_PACKAGE_luci-app-argon-config"
+fi
 for sym in $REQUIRED; do
 	if has_sym "$sym=y"; then
 		echo "  OK    $sym"
@@ -67,14 +71,14 @@ else
 	fail=$((fail + 1))
 fi
 
-echo "===== 3) 随包注入的文件已就位 ====="
+echo "===== 3) 仓库 files/ 已同步进源码树 ====="
 for f in \
-	"package/luci-app-daeuniverse/luci-app-daeuniverse/root/etc/hotplug.d/iface/99-honk-lan-route" \
-	"package/luci-app-daeuniverse/luci-app-daeuniverse/root/usr/libexec/cgroup-memory"; do
+	files/etc/hotplug.d/iface/99-honk-lan-route \
+	files/usr/libexec/cgroup-memory; do
 	if [ -x "$f" ]; then
 		echo "  OK    $f"
 	else
-		echo "::error::$f 缺失或不可执行 —— Handles.sh 没注入成功"
+		echo "::error::$f 缺失或不可执行 —— Handles.sh 没把仓库 files/ 同步过来"
 		fail=$((fail + 1))
 	fi
 done

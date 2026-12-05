@@ -23,6 +23,9 @@ jobs:
           sudo -E apt-get install -y -qq shellcheck
           shellcheck --version
           shellcheck -S error -x -s bash diy.sh Scripts/*.sh
+          # files/ 下的脚本按 shebang 过滤，新加文件自动覆盖
+          find files -type f -exec sh -c 'head -n1 "$1" | grep -qE "^#!.*(sh|bash)" && printf "%s\0" "$1"' _ {} \; |
+            xargs -0 -r shellcheck -S error
 
   actionlint:
     name: actionlint
