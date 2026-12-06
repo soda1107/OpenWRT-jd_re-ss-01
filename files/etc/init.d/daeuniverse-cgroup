@@ -1,0 +1,24 @@
+#!/bin/sh /etc/rc.common
+# 早于 daeuniverse（START=96）建好 cgroup 并开 memory 控制器，honk 从启动起就计费；
+# hold 空子目录让 procd 的 rmdir 删不掉它，设置才能跨 stop / respawn 保住。
+
+START=95
+
+enable() {
+	case " $(cat "$1/cgroup.controllers" 2>/dev/null) " in
+	*" memory "*) ;;
+	*) return 1 ;;
+	esac
+	case " $(cat "$1/cgroup.subtree_control" 2>/dev/null) " in
+	*" memory "*) return 0 ;;
+	esac
+	echo +memory >"$1/cgroup.subtree_control" 2>/dev/null
+}
+
+start() {
+	C=/sys/fs/cgroup
+	D=$C/services/daeuniverse
+
+	mkdir -p "$C/services" "$D/hold" 2>/dev/null
+	enable "$C" && enable "$C/services" && enable "$D"
+}

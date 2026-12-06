@@ -76,7 +76,7 @@ fi
 echo "===== 3) 仓库 files/ 已同步进源码树 ====="
 for f in \
 	files/etc/hotplug.d/iface/99-honk-lan-route \
-	files/usr/libexec/cgroup-memory \
+	files/etc/init.d/daeuniverse-cgroup \
 	files/etc/uci-defaults/99-ppe-offload; do
 	if [ -x "$f" ]; then
 		echo "  OK    $f"
@@ -85,6 +85,14 @@ for f in \
 		fail=$((fail + 1))
 	fi
 done
+
+# overlay 里的 init 脚本不会生成 rc.d 链接，得自带
+if [ -L files/etc/rc.d/S95daeuniverse-cgroup ]; then
+	echo "  OK    files/etc/rc.d/S95daeuniverse-cgroup"
+else
+	echo "::error::files/etc/rc.d/S95daeuniverse-cgroup 不是符号链接 —— 开机不会提前开 cgroup 内存控制器"
+	fail=$((fail + 1))
+fi
 
 echo "===== 4) dae 必须是 kdae（带 api 段）====="
 # feeds 的同名 dae 是上游版（无 api 段），会让 dae 核心起不来

@@ -127,7 +127,7 @@ UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac sing-bo
 #UPDATE_PACKAGE "vnt" "lmq8267/luci-app-vnt" "main"
 UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
 
-# 掏空会顶掉 dnsmasq 上游的 DNS 遮罩，并在起实例前打开内存控制器
+# 掏空会顶掉 dnsmasq 上游的 DNS 遮罩
 DAEU_INIT=./luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse
 if [ -f "$DAEU_INIT" ]; then
 	awk '
@@ -145,15 +145,10 @@ if [ -f "$DAEU_INIT" ]; then
 		skip {
 			next
 		}
-		/^[[:space:]]*procd_open_instance "\$CONF"$/ && !done {
-			print "    [ -x /usr/libexec/cgroup-memory ] && /usr/libexec/cgroup-memory"
-			done = 1
-		}
 		{ print }
 	' "$DAEU_INIT" >"$DAEU_INIT.new" && mv "$DAEU_INIT.new" "$DAEU_INIT"
-	if [ "$(grep -c '不接管 /tmp/resolv.conf' "$DAEU_INIT")" -ne 2 ] ||
-		! grep -q 'libexec/cgroup-memory' "$DAEU_INIT"; then
-		echo "::error::luci-app-daeuniverse 的 init 打补丁失败 —— 上游结构变了，DNS 遮罩/内存面板都没生效"
+	if [ "$(grep -c '不接管 /tmp/resolv.conf' "$DAEU_INIT")" -ne 2 ]; then
+		echo "::error::luci-app-daeuniverse 的 init 打补丁失败 —— 上游结构变了，DNS 遮罩没生效"
 	fi
 else
 	echo "::error::找不到 $DAEU_INIT —— luci-app-daeuniverse 的 init 补丁没打上"
