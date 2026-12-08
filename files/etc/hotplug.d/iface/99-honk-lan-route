@@ -1,5 +1,5 @@
 #!/bin/sh
-# honk 不为接口自身地址注入 direct(must)，PPPoE 换前缀后这里按当前地址维护那条规则。
+# honk 不给接口自身地址注入 direct(must)，PPPoE 换前缀后在此维护
 
 BASE=/etc/daeuniverse
 LAN_DEV=br-lan
@@ -15,7 +15,6 @@ esac
 mkdir "$LOCK" 2>/dev/null || exit 0
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
 
-# 同 honk 的 wan_interface: auto：metric 最小的默认路由
 wan_dev() {
 	awk '$2 == "00000000" && $8 == "00000000" {
 		m = $7 + 0
@@ -23,7 +22,7 @@ wan_dev() {
 	} END { print best }' /proc/net/route 2>/dev/null
 }
 
-# 规范成 /32、/128，dae 不保证接受带主机位的 CIDR
+# 规范成 /32、/128，dae 不一定接受主机位
 dev_addrs() {
 	ip -4 addr show dev "$1" scope global 2>/dev/null | awk '$1 == "inet" { sub(/\/.*/, "", $2); print $2 "/32" }'
 	ip -6 addr show dev "$1" scope global 2>/dev/null | awk '$1 == "inet6" { sub(/\/.*/, "", $2); print $2 "/128" }'
@@ -90,7 +89,7 @@ apply_rule() {
 }
 
 apply_rule || { log "no global address yet, skipped"; exit 0; }
-# 地址常晚于事件落地，隔几秒再算一次
+# 地址常晚于事件，隔几秒再算一次
 sleep 3
 apply_rule || true
 

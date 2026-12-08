@@ -1,6 +1,5 @@
 #!/bin/sh /etc/rc.common
-# 早于 daeuniverse（START=96）建好 cgroup 并开 memory 控制器，honk 从启动起就计费；
-# hold 空子目录让 procd 的 rmdir 删不掉它，设置才能跨 stop / respawn 保住。
+# 早于 daeuniverse 建好 cgroup 并开 memory；hold 子目录让 procd 的 rmdir 删不掉它
 
 START=95
 

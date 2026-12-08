@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# 拉取上游预编译 dae / honk-core，失败则回退源码编译
-# 用法：FetchPrebuiltCores.sh <daeuniverse 源码目录>
+# 用法：FetchPrebuiltCores.sh <daeuniverse 源码目录>；抓不到就回退源码编译
 
 set -uo pipefail
 
@@ -22,7 +21,7 @@ pkg_version() {
 	sed -n 's/^PKG_VERSION:=//p' "$1" | head -n 1 | tr -d '\r[:space:]'
 }
 
-# 从 ipk 取出 ./usr/bin/<bin>，校验是 aarch64
+# 从 ipk 解出 ./usr/bin/<bin>，校验是 aarch64
 extract_bin() {
 	local ipk="$1" bin="$2" out="$3" tmp
 	tmp="$(mktemp -d)"
@@ -41,7 +40,7 @@ extract_bin() {
 	return 0
 }
 
-# 取 aarch64_generic ipk 地址（expanded_assets 无需 token）
+# 取 aarch64_generic ipk 地址（expanded_assets 免 token）
 asset_url() {
 	local tag="$1" prefix="$2"
 	curl "${CURL_OPTS[@]}" "https://github.com/$REPO/releases/expanded_assets/$tag" 2>/dev/null |
@@ -68,7 +67,7 @@ WANT_TAG="daeuniverse_${LUCI_VER}-r${LUCI_REL}_honk_${HONK_VER//\~/_}_dae_${DAE_
 
 echo "预编译目标：luci $LUCI_VER-r$LUCI_REL / honk $HONK_VER / dae $DAE_VER"
 
-# 候选 tag：精确优先，再按短 hash 兜底
+# 精确 tag 优先，再按短 hash 兜底
 TAGS=("$WANT_TAG")
 while read -r t; do
 	[ -n "$t" ] && [ "$t" != "$WANT_TAG" ] && TAGS+=("$t")
@@ -76,7 +75,7 @@ done < <(curl "${CURL_OPTS[@]}" "https://github.com/$REPO/releases" 2>/dev/null 
 	grep -oE "releases/tag/daeuniverse_[^\"]*" | sed 's|releases/tag/||' | sort -u |
 	grep "$HONK_HASH" | grep "$DAE_HASH")
 
-# qemu 跑 --version：验可执行/架构/版本
+# qemu 跑 --version 验证
 qemu_check() {
 	local path="$1" want="$2" qemu="" out rc
 	for c in qemu-aarch64-static qemu-aarch64; do
@@ -100,7 +99,7 @@ qemu_check() {
 	return 0
 }
 
-# strings 先落盘，避免 grep -q 提前退出触发 SIGPIPE
+# 先落盘再 grep -q，避免 SIGPIPE
 verify_honk() {
 	local p="$1" strs rc=0
 	strs="$(mktemp)"
@@ -158,9 +157,50 @@ fetch_one() {
 	return 1
 }
 
+mkfield() {
+	sed -n "s/^[[:space:]]*$1:=//p" "$2" | head -n 1 | tr -d '\r[:space:]'
+}
+
+write_stamp() {
+	local core="$1" out="$2" url rev target meta
+	case "$core" in
+	honk)
+		url="$(mkfield HONK_SRC_URL "$REPO_DIR/honk/Makefile")"
+		rev="$(mkfield HONK_SRC_VERSION "$REPO_DIR/honk/Makefile")"
+		target="aarch64-unknown-linux-musl"
+		[ -f "$REPO_DIR/honk/build_honk_core.sh" ] && [ -f "$REPO_DIR/honk/honk_toolchain.sh" ] || return 1
+		meta="$(printf '%s\n' "format=2" "core=honk" "source_url=$url" "revision=$rev" \
+			"target=$target" "recipe=$(sha256_of "$REPO_DIR/honk/build_honk_core.sh")" \
+			"toolchain_recipe=$(sha256_of "$REPO_DIR/honk/honk_toolchain.sh")" \
+			"RUSTFLAGS=${RUSTFLAGS:-}" "CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS:-}")"
+		;;
+	dae)
+		url="$(mkfield DAE_SRC_URL "$REPO_DIR/dae/Makefile")"
+		rev="$(mkfield DAE_SRC_VERSION "$REPO_DIR/dae/Makefile")"
+		target="aarch64-linux"
+		[ -f "$REPO_DIR/dae/build_dae_core.sh" ] || return 1
+		meta="$(printf '%s\n' "format=2" "core=dae" "source_url=$url" "revision=$rev" \
+			"target=$target" "recipe=$(sha256_of "$REPO_DIR/dae/build_dae_core.sh")" \
+			"GOFLAGS=${GOFLAGS:-}" "GOAMD64=${GOAMD64:-v1}")"
+		;;
+	*) return 1 ;;
+	esac
+	[ -n "$url" ] && [ -n "$rev" ] || return 1
+	printf '%s\nsha256=%s\n' "$meta" "$(sha256_of "$out")" >"$out.stamp" || return 1
+	echo "$core stamp 已写入：$(basename "$out").stamp"
+}
+
 ok=0
-fetch_one honk honk-core "$REPO_DIR/honk/files/honk-core.bin" && ok=$((ok + 1))
-fetch_one dae dae "$REPO_DIR/dae/files/dae.bin" && ok=$((ok + 1))
+if fetch_one honk honk-core "$REPO_DIR/honk/files/honk-core.bin"; then
+	write_stamp honk "$REPO_DIR/honk/files/honk-core.bin" ||
+		echo "::warning::honk stamp 写入失败，构建时会回退源码编译"
+	ok=$((ok + 1))
+fi
+if fetch_one dae dae "$REPO_DIR/dae/files/dae.bin"; then
+	write_stamp dae "$REPO_DIR/dae/files/dae.bin" ||
+		echo "::warning::dae stamp 写入失败，构建时会回退源码编译"
+	ok=$((ok + 1))
+fi
 
 if [ "$ok" -eq 0 ]; then
 	echo "::warning::两个核心都没有可用预编译包，全部回退源码编译"

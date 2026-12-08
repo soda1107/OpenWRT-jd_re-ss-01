@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# honk-core 交叉编译工具链，版本对齐 honk 的 pins.env
+# honk 交叉编译工具链，版本对齐 pins.env
 
 set -euo pipefail
 
@@ -10,7 +10,6 @@ ZIG_SHA256="3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
 RUST_CHANNEL="1.100.0"
 EBPF_CHANNEL="nightly-2026-10-20"
 
-# 装到全局路径，编译阶段以 runner 身份运行
 CARGO_HOME="/usr/local/cargo"
 RUSTUP_HOME="/usr/local/rustup"
 export CARGO_HOME RUSTUP_HOME
@@ -19,7 +18,6 @@ export PATH="$CARGO_HOME/bin:$PATH"
 CURL_OPTS=(-fsSL --retry 3 --retry-delay 5 --connect-timeout 15)
 
 echo "[INFO] Installing honk-core toolchain..."
-# file/binutils：build_honk_core.sh 校验产物与 .BTF 段
 apt install -y libbpf-dev cmake libclang-dev zstd file binutils
 
 TMP_DIR="$(mktemp -d)"
@@ -36,12 +34,11 @@ curl "${CURL_OPTS[@]}" -o zig.tar.xz \
 	"https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
 echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
 tar -Jxf zig.tar.xz
-# zig 从可执行文件位置反推 lib/，必须整目录安装
+# zig 靠可执行文件位置找 lib/，要整目录安装
 ZIG_PREFIX="/opt/zig-${ZIG_VERSION}"
 rm -rf "$ZIG_PREFIX"
 mv "zig-x86_64-linux-${ZIG_VERSION}" "$ZIG_PREFIX"
 ln -svf "$ZIG_PREFIX/zig" /usr/local/bin/zig
-# zig cc 才能证明工具链可用
 zig version
 printf 'int main(void) { return 0; }\n' > "$TMP_DIR/zig-smoke.c"
 zig cc -target aarch64-linux-musl -c "$TMP_DIR/zig-smoke.c" -o "$TMP_DIR/zig-smoke.o"
@@ -67,7 +64,6 @@ for attempt in 1 2 3; do
 	sleep 10
 done
 
-# 编译阶段要能写缓存
 chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"
 ln -svf "$CARGO_HOME/bin/cargo-zigbuild" /usr/local/bin/cargo-zigbuild
 

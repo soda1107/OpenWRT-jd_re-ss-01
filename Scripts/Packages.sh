@@ -4,7 +4,7 @@
 
 set -uo pipefail
 
-#避免 clone 卡在认证提示
+# 避免 clone 卡在认证提示
 export GIT_TERMINAL_PROMPT=0
 
 WORKSPACE="${GITHUB_WORKSPACE:-$(dirname "$(dirname "$(realpath "$0")")")}"
@@ -12,8 +12,8 @@ LOCK_FILE="$WORKSPACE/packages.lock"
 
 REQUIRED_PKGS="argon luci-app-daeuniverse"
 
-CLONE_FAILED=0   #必需包失败数
-CLONE_WARNED=0   #非必需包失败数
+CLONE_FAILED=0
+CLONE_WARNED=0
 CLONE_OK=0
 
 is_required() {
@@ -30,7 +30,7 @@ UPDATE_PACKAGE() {
 	local PKG_REPO=$2
 	local PKG_BRANCH=$3
 	local PKG_SPECIAL=${4:-}
-	local PKG_LIST=("$PKG_NAME" ${5:-})  # 第5个参数为自定义名称列表
+	local PKG_LIST=("$PKG_NAME" ${5:-})
 	local REPO_NAME=${PKG_REPO#*/}
 
 	echo " "
@@ -83,7 +83,7 @@ UPDATE_PACKAGE() {
 	fi
 }
 
-# 第4参数 pkg=提取单包 / name=重命名；第5参数=顺带删 feeds 同名旧包
+# 第4参数 pkg=提取单包 / name=重命名；第5参数=顺带删同名 feeds 包
 UPDATE_PACKAGE "argon" "sbwml/luci-theme-argon" "openwrt-25.12"
 UPDATE_PACKAGE "kucat" "sirpdboy/luci-theme-kucat" "master"
 UPDATE_PACKAGE "kucat-config" "sirpdboy/luci-app-kucat-config" "master"
@@ -91,7 +91,7 @@ UPDATE_PACKAGE "noobwrt" "nooblk-98/luci-theme-noobwrt" "master"
 UPDATE_PACKAGE "shadcn" "eamonxg/luci-theme-shadcn" "main"
 UPDATE_PACKAGE "theme-fluent" "LazuliKao/luci-theme-fluent" "main"
 UPDATE_PACKAGE "footstrap" "VizzleTF/luci-theme-footstrap" "main"
-# footstrap 的包在子目录里且与仓库同名，pkg 模式会自拷贝失败，需手工提取
+# footstrap 包在子目录且与仓库同名，pkg 模式会自拷贝失败
 if [ -d ./luci-theme-footstrap/luci-theme-footstrap ]; then
 	rm -rf ./footstrap.tmp
 	mv ./luci-theme-footstrap ./footstrap.tmp &&
@@ -123,11 +123,11 @@ UPDATE_PACKAGE "qmodem" "FUjr/QModem" "main"
 UPDATE_PACKAGE "quickfile" "sbwml/luci-app-quickfile" "main"
 UPDATE_PACKAGE "timecontrol" "sirpdboy/luci-app-timecontrol" "main"
 UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac sing-box luci-app-homeproxy luci-app-timewol luci-app-wolplus luci-app-wolultra"
-#上游已删库/私有，启用前先确认
+#上游已删库/私有，启用前确认
 #UPDATE_PACKAGE "vnt" "lmq8267/luci-app-vnt" "main"
 UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
 
-# 掏空会顶掉 dnsmasq 上游的 DNS 遮罩
+# 掏空会顶掉 dnsmasq 的 DNS 遮罩
 DAEU_INIT=./luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse
 if [ -f "$DAEU_INIT" ]; then
 	awk '
@@ -155,13 +155,13 @@ else
 fi
 
 rm -rf ../feeds/luci/applications/luci-app-{passwall*,mosdns,dockerman,bypass*}
-# feeds 目录在 package/ 下是软链，需同步清理
+# feeds 在 package/ 下是软链，要一起删
 rm -f ./feeds/luci/luci-app-{passwall*,mosdns,dockerman,bypass*}
 rm -rf ../feeds/packages/net/v2ray-geodata
 rm -rf ./feeds/packages/net/v2ray-geodata
 rm -rf ./feeds/packages/v2ray-geodata
 rm -rf ./v2ray-geodata
-# feeds 的 dae 与 kdae 同名，谁生效取决于扫描顺序
+# feeds 的 dae 与 kdae 同名，谁生效看扫描顺序
 rm -rf ../feeds/packages/net/dae
 rm -rf ./feeds/packages/net/dae
 rm -f ./feeds/packages/dae

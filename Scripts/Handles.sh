@@ -27,7 +27,7 @@ FIX "theme-argon" "$PACKAGE_PATH/luci-theme-argon" sed -i \
 	"s/primary '.*'/primary '#31a1a1'/g; s/'0.2'/'0.5'/g; s/'none'/'bing'/g; s/'600'/'normal'/g" \
 	"$PACKAGE_PATH/luci-theme-argon/luci-app-argon-config/root/etc/config/argon"
 
-# gnutls 的 TPM2 自动探测会拉未声明的 TSS2 依赖
+# gnutls 的 TPM2 探测会拉未声明的 TSS2 依赖
 GNUTLS_MK="$FEEDS_PATH/packages/libs/gnutls/Makefile"
 if [ -f "$GNUTLS_MK" ] && ! grep -q -- '--without-tpm2' "$GNUTLS_MK"; then
 	FIX "gnutls" "$FEEDS_PATH/packages/libs/gnutls" sed -i '/package.mk/a CONFIGURE_ARGS += --without-tpm2' "$GNUTLS_MK"
@@ -46,7 +46,7 @@ if [ -f "$TS_FILE" ]; then
 	fi
 fi
 
-# openssh 10.6p2 的 misc.c 无条件 include <nlist.h>，musl 无此头
+# openssh 10.6p2 无条件 include <nlist.h>，musl 没有
 OSSH_MK="$PACKAGE_PATH/feeds/packages/openssh/Makefile"
 if [ ! -f "$OSSH_MK" ]; then
 	echo "::warning::找不到 $OSSH_MK，跳过 openssh 的 nlist.h 修补"
@@ -58,7 +58,7 @@ elif ! grep -qF '<nlist\.h>' "$OSSH_MK"; then
 		"	\$(call Build/Prepare/Default)" \
 		"	sed -i '/<nlist\.h>/d' \$(PKG_BUILD_DIR)/misc.c" \
 		'endef' >"$OSSH_HOOK"
-	# 钩子必须排在 BuildPackage 求值之前，否则 Build/Prepare 已展开
+	# 钩子必须在 BuildPackage 求值之前
 	if awk -v hook="$OSSH_HOOK" '
 		BEGIN { while ((getline line < hook) > 0) block = block line "\n" }
 		!done && index($0, "$(eval $(call BuildPackage") == 1 { printf "%s", block; done = 1 }
@@ -72,7 +72,7 @@ elif ! grep -qF '<nlist\.h>' "$OSSH_MK"; then
 	rm -f "$OSSH_HOOK" "$OSSH_HOOK.new"
 fi
 
-# 仓库 files/ 整棵同步进源码树的 files/，OpenWrt 会在镜像阶段覆盖进 rootfs
+# files/ 整棵同步，镜像阶段覆盖进 rootfs
 FILES_DST="$PACKAGE_PATH/../files"
 if mkdir -p "$FILES_DST" && cp -Rp "$WORKSPACE/files/." "$FILES_DST/"; then
 	echo " "

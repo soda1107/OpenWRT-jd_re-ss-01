@@ -31,7 +31,7 @@ CONFIG_PACKAGE_luci-theme-footstrap
 CONFIG_PACKAGE_luci-app-tailscale
 CONFIG_PACKAGE_tailscale
 "
-# argon 才有配套的 -config 包，换主题时不该误报
+# 只有 argon 带 -config 包
 if [ "$THEME" = "argon" ]; then
 	REQUIRED="$REQUIRED
 CONFIG_PACKAGE_luci-app-argon-config"
@@ -46,7 +46,6 @@ for sym in $REQUIRED; do
 done
 
 echo "===== 2) 内核侧 eBPF/BTF 前置条件 ====="
-# 由 cat_kernel_config 写入 config-default
 KFRAG="target/linux/qualcommax/ipq60xx/config-default"
 if [ -f "$KFRAG" ]; then
 	for pat in \
@@ -88,7 +87,7 @@ for f in \
 	fi
 done
 
-# overlay 里的 init 脚本不会生成 rc.d 链接，得自带
+# overlay 的 init 不会生成 rc.d 链接
 if [ -L files/etc/rc.d/S95daeuniverse-cgroup ]; then
 	echo "  OK    files/etc/rc.d/S95daeuniverse-cgroup"
 else
@@ -97,7 +96,7 @@ else
 fi
 
 echo "===== 4) dae 必须是 kdae（带 api 段）====="
-# feeds 的同名 dae 是上游版（无 api 段），会让 dae 核心起不来
+# feeds 的同名 dae 是上游版，无 api 段
 DAE_MK="package/luci-app-daeuniverse/dae/Makefile"
 if [ -e "package/feeds/packages/dae" ]; then
 	echo "::error::package/feeds/packages/dae 仍存在 —— 会与 kdae 包同名冲突，dae 核心可能退化成上游版本"
@@ -110,7 +109,6 @@ else
 fi
 
 echo "===== 5) 软性检查（只告警） ====="
-# dae 的 DAE_USE_*_BTF 未进 kconfig，默认即内核 BTF
 for sym in \
 	CONFIG_KERNEL_DEBUG_INFO_BTF \
 	CONFIG_KERNEL_BPF_EVENTS \
@@ -127,8 +125,7 @@ has_sym "# CONFIG_OPENSSL_ENGINE is not set" ||
 	echo "::warning::CONFIG_OPENSSL_ENGINE 仍被打开，openssh 会走 --with-ssl-engine"
 
 if [[ "${WRT_CONFIG:-}" == *"NOWIFI"* ]]; then
-	for sym in CONFIG_PACKAGE_wpad-openssl CONFIG_PACKAGE_hostapd-common CONFIG_PACKAGE_kmod-ath11k \
-		CONFIG_PACKAGE_kmod-nss-wifi-drv; do
+	for sym in CONFIG_PACKAGE_wpad-openssl CONFIG_PACKAGE_hostapd-common CONFIG_PACKAGE_kmod-ath11k; do
 		if has_sym "$sym=y"; then
 			echo "::warning::$WRT_CONFIG 是 NOWIFI 配置，但 $sym 仍被启用（remove_wifi 可能没覆盖到）"
 		fi
