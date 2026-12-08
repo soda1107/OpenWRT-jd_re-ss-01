@@ -28,6 +28,8 @@ CONFIG_PACKAGE_v2ray-geoip
 CONFIG_PACKAGE_v2ray-geosite
 CONFIG_PACKAGE_luci-theme-$THEME
 CONFIG_PACKAGE_luci-theme-footstrap
+CONFIG_PACKAGE_luci-app-tailscale
+CONFIG_PACKAGE_tailscale
 "
 # argon 才有配套的 -config 包，换主题时不该误报
 if [ "$THEME" = "argon" ]; then
