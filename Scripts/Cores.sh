@@ -1,10 +1,22 @@
-#!/bin/bash
-# SPDX-License-Identifier: MIT
-# 用法：FetchPrebuiltCores.sh <daeuniverse 源码目录>；抓不到就回退源码编译
+#!/usr/bin/env bash
+# 核心二进制供给：prebuilt 取上游预编译核心（缺则回退源码编译），toolchain 装 honk 源码编译工具链（需 root）
+# 用法：Cores.sh prebuilt [daeuniverse 源码目录] | Cores.sh toolchain
 
 set -uo pipefail
 
-REPO_DIR="${1:-.}"
+# 工具链版本固定：与 honk 仓库 .github/ci/pins.env 对齐，升级时两处一起改
+BPF_LINKER_VERSION="0.11.0"
+BPF_LINKER_SHA256="10f62ba9ab7e544d538370552660efcb4f1a19153d5752bbf0f6b51f3bada450"
+ZIG_VERSION="0.17.1"
+ZIG_SHA256="3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+RUST_CHANNEL="1.100.0"
+EBPF_CHANNEL="nightly-2026-10-20"
+CARGO_ZIGBUILD_VERSION="0.24.1"
+
+case "${1:-}" in
+prebuilt)
+
+REPO_DIR="${2:-.}"
 REPO="QiuSimons/luci-app-daeuniverse"
 ARCH_LABEL="aarch64_generic"
 CURL_OPTS=(-fsSL --retry 3 --retry-delay 5 --connect-timeout 15 --max-time 300)
@@ -21,15 +33,27 @@ pkg_version() {
 	sed -n 's/^PKG_VERSION:=//p' "$1" | head -n 1 | tr -d '\r[:space:]'
 }
 
-# 从 ipk 解出 ./usr/bin/<bin>，校验是 aarch64
+# ELF magic / 64 位 / 小端 / ET_EXEC|ET_DYN / EM_AARCH64
+elf_ok() {
+	local h
+	h="$(od -An -tx1 -N 20 "$1" 2>/dev/null | tr -d ' \n')"
+	[ "${#h}" -ge 40 ] || return 1
+	[ "${h:0:8}" = "7f454c46" ] || return 1
+	[ "${h:8:2}" = "02" ] || return 1
+	[ "${h:10:2}" = "01" ] || return 1
+	case "${h:32:4}" in 0200 | 0300) ;; *) return 1 ;; esac  # LE: ET_EXEC / ET_DYN
+	[ "${h:36:4}" = "b700" ] || return 1
+	return 0
+}
+
+# 从 ipk 解出 ./usr/bin/<bin>，校验是 aarch64 ELF
 extract_bin() {
 	local ipk="$1" bin="$2" out="$3" tmp
 	tmp="$(mktemp -d)"
 	tar -xzf "$ipk" -C "$tmp" ./data.tar.gz 2>/dev/null || { rm -rf "$tmp"; return 1; }
 	tar -xzf "$tmp/data.tar.gz" -C "$tmp" "./usr/bin/$bin" 2>/dev/null || { rm -rf "$tmp"; return 1; }
 	[ -s "$tmp/usr/bin/$bin" ] || { rm -rf "$tmp"; return 1; }
-	# e_machine = 0xb7 (EM_AARCH64)
-	[ "$(od -An -tx1 -j 18 -N 2 "$tmp/usr/bin/$bin" | tr -d ' \n')" = "b700" ] || {
+	elf_ok "$tmp/usr/bin/$bin" || {
 		rm -rf "$tmp"
 		return 1
 	}
@@ -56,7 +80,7 @@ LUCI_VER="$(pkg_version "$REPO_DIR/luci-app-daeuniverse/Makefile")"
 LUCI_REL="$(sed -n 's/^PKG_RELEASE:=//p' "$REPO_DIR/luci-app-daeuniverse/Makefile" | head -n 1 | tr -d '\r[:space:]')"
 
 if [ -z "$HONK_VER" ] || [ -z "$DAE_VER" ] || [ -z "$LUCI_VER" ]; then
-	echo "::error::无法从 $REPO_DIR 读取版本号，跳过预编译"
+	echo "::warning::无法从 $REPO_DIR 读取版本号，跳过预编译"
 	exit 1
 fi
 
@@ -85,17 +109,14 @@ qemu_check() {
 		echo "::notice::没有 qemu-aarch64-static，跳过动态校验"
 		return 0
 	fi
+	# 只作参考：OpenWrt 打包会 strip 二进制，qemu 下常跑不出 --version
 	out="$("$qemu" "$path" --version 2>&1)"
 	rc=$?
-	if [ "$rc" -ne 0 ]; then
-		echo "::warning::qemu 运行失败 rc=$rc：$(printf '%s' "$out" | head -3)"
-		return 1
+	if [ "$rc" -ne 0 ] || ! printf '%s' "$out" | grep -qi "$want"; then
+		echo "::notice::qemu 动态校验未通过 rc=$rc（仅供参考）：$(printf '%s' "$out" | head -1)"
+	else
+		echo "动态校验通过：$(printf '%s' "$out" | head -1)"
 	fi
-	if ! printf '%s' "$out" | grep -qi "$want"; then
-		echo "::warning::版本输出不含 $want：$(printf '%s' "$out" | head -1)"
-		return 1
-	fi
-	echo "动态校验通过：$(printf '%s' "$out" | head -1)"
 	return 0
 }
 
@@ -119,9 +140,6 @@ verify_dae() {
 	grep -q "$DAE_HASH" "$strs" || { echo "::warning::dae 不含 commit $DAE_HASH"; rc=1; }
 	rm -f "$strs"
 	[ "$rc" -eq 0 ] || return 1
-	if command -v go >/dev/null 2>&1; then
-		go version -m "$p" 2>/dev/null | grep -q 'GOARCH=arm64' || { echo "::warning::dae 的 GOARCH 不是 arm64"; return 1; }
-	fi
 	qemu_check "$p" "$DAE_HASH"
 }
 
@@ -190,6 +208,22 @@ write_stamp() {
 	echo "$core stamp 已写入：$(basename "$out").stamp"
 }
 
+# 固定的 bpf-linker 必须跟 honk 该 revision 的 pins.env 一致（漂移只告警）
+check_toolchain_pins() {
+	local url rev path pins up
+	url="$(mkfield HONK_SRC_URL "$REPO_DIR/honk/Makefile")"
+	rev="$(mkfield HONK_SRC_VERSION "$REPO_DIR/honk/Makefile")"
+	case "$url" in https://github.com/*) ;; *) return 0 ;; esac
+	path="${url#https://github.com/}"
+	path="${path%.git}"
+	pins="$(curl "${CURL_OPTS[@]}" --max-time 30 \
+		"https://raw.githubusercontent.com/$path/$rev/.github/ci/pins.env" 2>/dev/null)" || return 0
+	up="$(printf '%s\n' "$pins" | sed -n 's/^\(export[[:space:]]*\)\{0,1\}BPF_LINKER_VERSION=//p' | head -n 1 | tr -d "\"'")"
+	[ -n "$up" ] && [ "$up" != "$BPF_LINKER_VERSION" ] &&
+		echo "::warning::honk $rev 要求 bpf-linker $up，Cores.sh 固定的是 $BPF_LINKER_VERSION"
+	return 0
+}
+
 ok=0
 if fetch_one honk honk-core "$REPO_DIR/honk/files/honk-core.bin"; then
 	write_stamp honk "$REPO_DIR/honk/files/honk-core.bin" ||
@@ -207,4 +241,82 @@ if [ "$ok" -eq 0 ]; then
 	exit 1
 fi
 
+check_toolchain_pins
+
 echo "预编译核心就绪：$ok/2"
+	;;
+toolchain)
+	set -euo pipefail
+	[ "$(id -u)" -eq 0 ] || { echo "[ERROR] 需要 root：sudo $0 toolchain" >&2; exit 1; }
+
+CARGO_HOME="/usr/local/cargo"
+RUSTUP_HOME="/usr/local/rustup"
+export CARGO_HOME RUSTUP_HOME
+export PATH="$CARGO_HOME/bin:$PATH"
+
+CURL_OPTS=(-fsSL --retry 3 --retry-delay 5 --connect-timeout 15 --max-time 300)
+
+echo "[INFO] Installing honk-core toolchain..."
+apt install -y libbpf-dev cmake libclang-dev zstd file binutils
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+cd "$TMP_DIR"
+
+curl "${CURL_OPTS[@]}" -o bpf-linker.tar.zst \
+	"https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+echo "$BPF_LINKER_SHA256  bpf-linker.tar.zst" | sha256sum -c -
+tar --zstd -xf bpf-linker.tar.zst -C /usr/local/bin
+chmod 0755 /usr/local/bin/bpf-linker
+
+curl "${CURL_OPTS[@]}" -o zig.tar.xz \
+	"https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
+tar -Jxf zig.tar.xz
+# zig 靠可执行文件位置找 lib/，要整目录安装
+ZIG_PREFIX="/opt/zig-${ZIG_VERSION}"
+rm -rf "$ZIG_PREFIX"
+mv "zig-x86_64-linux-${ZIG_VERSION}" "$ZIG_PREFIX"
+ln -svf "$ZIG_PREFIX/zig" /usr/local/bin/zig
+zig version
+printf 'int main(void) { return 0; }\n' > "$TMP_DIR/zig-smoke.c"
+zig cc -target aarch64-linux-musl -c "$TMP_DIR/zig-smoke.c" -o "$TMP_DIR/zig-smoke.o"
+echo "[INFO] zig cc cross-compile smoke test passed"
+
+if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
+	# 残留 rust 目录会让 rustup-init 拒绝安装
+	rm -rf "${CARGO_HOME}" "${RUSTUP_HOME}"
+	curl "${CURL_OPTS[@]}" -o rustup-init.sh "https://sh.rustup.rs"
+	sh rustup-init.sh -y --profile minimal --default-toolchain none --no-modify-path
+fi
+rustup toolchain install "$RUST_CHANNEL" --profile minimal
+rustup toolchain install "$EBPF_CHANNEL" --profile minimal --component rust-src,llvm-tools
+rustup target add aarch64-unknown-linux-musl --toolchain "$RUST_CHANNEL"
+rustup default "$RUST_CHANNEL" >/dev/null
+
+for attempt in 1 2 3; do
+	if cargo install --locked --version "$CARGO_ZIGBUILD_VERSION" cargo-zigbuild; then
+		break
+	fi
+	[ "$attempt" -eq 3 ] && { echo "[ERROR] cargo install cargo-zigbuild 连续 3 次失败" >&2; exit 1; }
+	echo "[WARN] cargo install 第 $attempt 次失败，10 秒后重试" >&2
+	sleep 10
+done
+
+chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"
+ln -svf "$CARGO_HOME/bin/cargo-zigbuild" /usr/local/bin/cargo-zigbuild
+
+[ "$(zig version 2>/dev/null)" = "$ZIG_VERSION" ] ||
+	{ echo "[ERROR] zig 版本不符：$(zig version 2>&1)" >&2; exit 1; }
+case "$(cargo-zigbuild --version 2>&1)" in
+*"$CARGO_ZIGBUILD_VERSION"*) ;;
+*) echo "[WARN] cargo-zigbuild 版本与固定值 $CARGO_ZIGBUILD_VERSION 不一致" >&2 ;;
+esac
+
+echo "[SUCCESS] honk toolchain ready (bpf-linker $BPF_LINKER_VERSION, zig $ZIG_VERSION, cargo-zigbuild $CARGO_ZIGBUILD_VERSION)."
+	;;
+*)
+	echo "用法：$0 prebuilt [daeuniverse 源码目录] | $0 toolchain" >&2
+	exit 2
+	;;
+esac

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 编译前需先 sudo Scripts/InitHonkToolchain.sh 装 honk 交叉编译工具链
+# 编译前需先 sudo Scripts/Cores.sh toolchain 装 honk 交叉编译工具链
 
 WRT_REPO='https://github.com/VIKINGYFY/immortalwrt'
 WRT_BRANCH='owrt'

@@ -1,8 +1,17 @@
 #!/bin/bash
 
+function append_unique() {
+  local f=$1 line
+  [ -f "$f" ] || return 1
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    grep -qxF -- "$line" "$f" 2>/dev/null || echo "$line" >>"$f"
+  done
+}
+
 function cat_kernel_config() {
-  if [ -f $1 ]; then
-    cat >> $1 <<EOF
+  if [ -f "$1" ]; then
+    append_unique "$1" <<EOF
 CONFIG_BPF=y
 CONFIG_BPF_SYSCALL=y
 CONFIG_BPF_JIT=y
@@ -36,7 +45,7 @@ EOF
 }
 
 function cat_ebpf_config() {
-  cat >> $1 <<EOF
+  append_unique "$1" <<EOF
 #eBPF
 CONFIG_DEVEL=y
 CONFIG_KERNEL_DEBUG_INFO=y

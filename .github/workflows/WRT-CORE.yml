@@ -72,12 +72,13 @@ jobs:
     name: ${{inputs.WRT_SOURCE}}
     # 固定 24.04：上游 init 脚本不支持 26.04
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 480
     steps:
       - name: Install BC
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
+          echo "WRT_START=$(date +%s)" >> "$GITHUB_ENV"
           sudo -E apt -yqq install bc
 
       - name: Free Disk Space
@@ -121,7 +122,7 @@ jobs:
         if: env.WRT_TEST != 'true'
         run: |
           # HOME=/root：sudo -E 会把 root 属主文件留在 runner 家目录
-          sudo -E env HOME=/root bash "$GITHUB_WORKSPACE/Scripts/InitHonkToolchain.sh"
+          sudo -E env HOME=/root bash "$GITHUB_WORKSPACE/Scripts/Cores.sh" toolchain
           sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache" 2>/dev/null || true
           # 校验工具链可用
           for tool in cargo rustc bpf-linker zig cargo-zigbuild; do
@@ -281,13 +282,38 @@ jobs:
         run: |
           cd ./wrt/
 
+          set -o pipefail
           ok=0
           for i in 1 2 3; do
-            if make download -j$(nproc); then ok=1; break; fi
-            echo "::warning::make download 第 $i 次失败，10 秒后重试"
+            if make download -j$(nproc) 2>&1 | tee ../download.log; then rc=0; else rc=1; fi
+            # make download 可能打印包级 ERROR 却返回 0，必须一并检查
+            FAILED_DL=$(sed -n -E 's#.*ERROR: (package/[^ ]+).*failed.*#\1#p' ../download.log | sort -u | head -20 || true)
+            if [ "$rc" -eq 0 ] && [ -z "$FAILED_DL" ]; then
+              ok=1
+              break
+            fi
+            echo "::warning::download 第 $i 次未通过（rc=$rc，失败包: ${FAILED_DL:-无}）"
+            for pkg in $FAILED_DL; do
+              echo "::group::$pkg 串行下载"
+              make -j1 V=s "$pkg/download" 2>&1 | tail -n 40 || true
+              echo "::endgroup::"
+            done
             sleep 10
           done
-          [ "$ok" = "1" ] || { echo "::error::make download 连续 3 次失败"; exit 1; }
+          [ "$ok" = "1" ] || { echo "::error::make download 连续 3 次未通过"; exit 1; }
+
+          # geodata 必须真实存在，且与解析出的 SHA 一致
+          GEODATA_SHA_RESOLVED=$(awk 'NF==2 {print $2}' tmp/.v2ray-geodata 2>/dev/null | head -n 1)
+          if [ ! -s dl/rules.zip ]; then
+            echo "::error::dl/rules.zip 缺失或为空 —— geodata 下载失败"
+            exit 1
+          fi
+          if [ -n "$GEODATA_SHA_RESOLVED" ]; then
+            echo "$GEODATA_SHA_RESOLVED  dl/rules.zip" | sha256sum -c - ||
+              { echo "::error::dl/rules.zip 的 sha256 与解析值不一致"; exit 1; }
+          else
+            echo "::warning::没有解析到 geodata SHA，跳过 rules.zip 哈希校验"
+          fi
 
           # .lock 天生 0 字节，需排除
           EMPTY=$(find dl -type f -size 0 ! -path 'dl/go-mod-cache/*' ! -name '*.lock' 2>/dev/null || true)
@@ -306,34 +332,65 @@ jobs:
             exit 0
           fi
 
-          # 失败包错误只在包级日志，取 package/... failed 作 make target
           FAILED=$(sed -n -E 's#.*ERROR: (package/[^ ]+) failed to build.*#\1#p' ../build.log | sort -u | head -20 || true)
           echo "failed package(s): ${FAILED:-<unknown>}"
+          ELAPSED=$(( $(date +%s) - ${WRT_START:-$(date +%s)} ))
+          echo "job 已耗时 ${ELAPSED}s"
+
+          # 并行构建偶发竞态：失败包先 clean 再串行重编，然后整体重试一次
+          # 只在 job 已耗时 <4h 时重试，给日志输出/上传留余量
+          LOG_SRC=../build.log
+          if [ -n "${FAILED:-}" ] && [ "$ELAPSED" -lt 14400 ]; then
+            serial_ok=1
+            for pkg in $FAILED; do
+              echo "::group::串行重编 $pkg"
+              if ! make "$pkg/clean" >>../build-serial.log 2>&1; then
+                echo "::warning::clean $pkg 失败，继续尝试重编"
+              fi
+              if ! make -j1 V=s "$pkg/compile" 2>&1 | tee -a ../build-serial.log | tail -n 150; then
+                serial_ok=0
+              fi
+              echo "::endgroup::"
+            done
+            if [ "$serial_ok" = "1" ]; then
+              ELAPSED=$(( $(date +%s) - ${WRT_START:-$(date +%s)} ))
+              if [ "$ELAPSED" -lt 16200 ]; then
+                echo "::group::串行重编后整体重试"
+                if make -j$(nproc) 2>&1 | tee ../build-retry.log; then
+                  echo "::endgroup::"
+                  echo "::warning::并行构建失败过一次，串行重编后整体重试通过"
+                  exit 0
+                fi
+                echo "::endgroup::"
+                LOG_SRC=../build-retry.log
+                FAILED=$(sed -n -E 's#.*ERROR: (package/[^ ]+) failed to build.*#\1#p' ../build-retry.log | sort -u | head -20 || true)
+                echo "retry failed package(s): ${FAILED:-<unknown>}"
+              else
+                echo "::warning::已耗时 ${ELAPSED}s，不再整体重试，直接输出失败日志"
+              fi
+            fi
+          fi
+
+          # 仍然失败：输出包级日志定位
           if [ -n "${FAILED:-}" ]; then
             for pkg in $FAILED; do
-              LOGS=$(find "logs/$pkg" -name '*.txt' 2>/dev/null || true)
-              if [ -n "$LOGS" ]; then
-                for f in $LOGS; do
+              find "logs/$pkg" -name '*.txt' -print0 2>/dev/null |
+                while IFS= read -r -d '' f; do
                   echo "::group::$f"
                   tail -n 80 "$f"
                   echo "::endgroup::"
                 done
-              else
-                echo "::group::$pkg 串行重编"
-                make -j1 V=s "$pkg/compile" 2>&1 | tail -n 150 || true
-                echo "::endgroup::"
-              fi
             done
           else
-            # 定位不到失败包时退回全量日志
-            echo "::group::build.log 尾部（未能定位失败包）"
-            tail -n 200 ../build.log || true
+            echo "::group::$LOG_SRC 尾部（未能定位失败包）"
+            tail -n 200 "$LOG_SRC" || true
             echo "::endgroup::"
-            for f in $(find logs -name 'compile.txt' -type f 2>/dev/null); do
-              echo "::group::$f"
-              tail -n 60 "$f"
-              echo "::endgroup::"
-            done
+            find logs -name 'compile.txt' -type f -print0 2>/dev/null |
+              while IFS= read -r -d '' f; do
+                echo "::group::$f"
+                tail -n 60 "$f"
+                echo "::endgroup::"
+              done
           fi
           exit 1
 
@@ -354,6 +411,8 @@ jobs:
           name: build-logs-${{ env.WRT_CONFIG }}-${{ env.WRT_DATE }}
           path: |
             build.log
+            build-retry.log
+            build-serial.log
             wrt/logs/
             wrt/.config
           retention-days: 7

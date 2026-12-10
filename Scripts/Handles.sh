@@ -37,39 +37,26 @@ FIX "mini-diskmanager" "$PACKAGE_PATH/luci-app-mini-diskmanager" sed -i "s/servi
 	"$PACKAGE_PATH/luci-app-mini-diskmanager/luci-app-mini-diskmanager/root/usr/share/luci/menu.d/luci-app-mini-diskmanager.json"
 
 TS_FILE="$(find "$FEEDS_PATH/packages" -maxdepth 3 -type f -wholename '*/tailscale/Makefile' -print -quit 2>/dev/null)"
-if [ -f "$TS_FILE" ]; then
+TS_DIR="$PACKAGE_PATH/luci-app-tailscale"
+# 官方包的 init/config 与 luci-app-tailscale 同名同路径，必须删掉这些安装行
+if [ -f "$TS_FILE" ] && [ -d "$TS_DIR" ]; then
 	echo " "
-	if sed -i '/\/files/d' "$TS_FILE"; then
-		echo "tailscale has been fixed!"
+	[ -n "$(find "$TS_DIR" -path '*/init.d/tailscale' -print -quit 2>/dev/null)" ] &&
+		[ -n "$(find "$TS_DIR" -path '*/config/tailscale' -print -quit 2>/dev/null)" ] ||
+		{ echo "::error::luci-app-tailscale 缺少 init.d/tailscale 或 config/tailscale，无法判断是否与官方包冲突"; exit 1; }
+	before="$(grep -cE 'etc/(init\.d|config)/tailscale' "$TS_FILE" 2>/dev/null || true)"
+	before="${before:-0}"
+	sed -i -E '/(tailscale\.(init|conf)|(init\.d|config)\/tailscale)/d' "$TS_FILE"
+	after="$(grep -cE 'etc/(init\.d|config)/tailscale' "$TS_FILE" 2>/dev/null || true)"
+	after="${after:-0}"
+	if [ "$after" -eq 0 ]; then
+		echo "tailscale has been fixed!（删除 $before 行）"
 	else
-		echo "tailscale fix failed; continuing!"
-	fi
-fi
-
-# openssh 10.6p2 无条件 include <nlist.h>，musl 没有
-OSSH_MK="$PACKAGE_PATH/feeds/packages/openssh/Makefile"
-if [ ! -f "$OSSH_MK" ]; then
-	echo "::warning::找不到 $OSSH_MK，跳过 openssh 的 nlist.h 修补"
-elif ! grep -qF '<nlist\.h>' "$OSSH_MK"; then
-	echo " "
-	OSSH_HOOK="$OSSH_MK.hook"
-	printf '%s\n' \
-		'define Build/Prepare' \
-		"	\$(call Build/Prepare/Default)" \
-		"	sed -i '/<nlist\.h>/d' \$(PKG_BUILD_DIR)/misc.c" \
-		'endef' >"$OSSH_HOOK"
-	# 钩子必须在 BuildPackage 求值之前
-	if awk -v hook="$OSSH_HOOK" '
-		BEGIN { while ((getline line < hook) > 0) block = block line "\n" }
-		!done && index($0, "$(eval $(call BuildPackage") == 1 { printf "%s", block; done = 1 }
-		{ print }' "$OSSH_MK" >"$OSSH_HOOK.new" && grep -qF '<nlist\.h>' "$OSSH_HOOK.new"; then
-		cat "$OSSH_HOOK.new" >"$OSSH_MK"
-		echo "openssh nlist.h has been fixed!"
-	else
-		echo "::error::openssh 的 Build/Prepare 钩子写入失败"
+		echo "::error::tailscale 补丁未生效：仍有 $after 行指向 /etc/init.d 或 /etc/config"
 		exit 1
 	fi
-	rm -f "$OSSH_HOOK" "$OSSH_HOOK.new"
+elif [ -f "$TS_FILE" ]; then
+	echo "::warning::luci-app-tailscale 未就位，保留官方 tailscale 的 init/config"
 fi
 
 # files/ 整棵同步，镜像阶段覆盖进 rootfs

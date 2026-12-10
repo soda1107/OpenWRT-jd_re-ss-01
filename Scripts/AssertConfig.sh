@@ -88,6 +88,14 @@ for f in \
 done
 
 # overlay 的 init 不会生成 rc.d 链接
+DAEU_INIT_TREE="package/luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse"
+if [ -f "$DAEU_INIT_TREE" ] && [ "$(grep -c '不接管 /tmp/resolv.conf' "$DAEU_INIT_TREE")" -eq 2 ]; then
+	echo "  OK    daeuniverse init 已去掉 resolv 劫持"
+else
+	echo "::error::$DAEU_INIT_TREE 没有两个 return 0 标记 —— Packages.sh 的 init 补丁没生效，DNS 遮罩会失效"
+	fail=$((fail + 1))
+fi
+
 if [ -L files/etc/rc.d/S95daeuniverse-cgroup ]; then
 	echo "  OK    files/etc/rc.d/S95daeuniverse-cgroup"
 else
