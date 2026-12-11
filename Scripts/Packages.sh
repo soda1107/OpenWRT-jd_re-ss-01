@@ -126,18 +126,9 @@ UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac sing-bo
 #UPDATE_PACKAGE "vnt" "lmq8267/luci-app-vnt" "main"
 UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
 
-# 掏空会顶掉 dnsmasq 的 DNS 遮罩
-# 补丁本身抽在 Scripts/PatchDaeuInit.sh：它必须在 mv 之前还原执行位，
-# 否则 root/etc/init.d/daeuniverse 会从 0755 掉成 0644，固件里 S96 起不来。
+# DNS 补丁（保留执行位）已并入 Cores.sh patch-init
 DAEU_INIT=./luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse
-DAEU_PATCH="$WORKSPACE/Scripts/PatchDaeuInit.sh"
-if [ ! -f "$DAEU_PATCH" ]; then
-	echo "::error::找不到 $DAEU_PATCH —— luci-app-daeuniverse 的 init 补丁没打上"
-	exit 1
-fi
-# shellcheck source=PatchDaeuInit.sh
-source "$DAEU_PATCH"
-patch_daeu_init "$DAEU_INIT" || exit 1
+bash "$WORKSPACE/Scripts/Cores.sh" patch-init "$DAEU_INIT" || exit 1
 
 rm -rf ../feeds/luci/applications/luci-app-{passwall*,mosdns,dockerman,bypass*}
 # feeds 在 package/ 下是软链，要一起删

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 核心二进制供给：prebuilt 取上游预编译核心（缺则回退源码编译），toolchain 装 honk 源码编译工具链（需 root）
-# 用法：Cores.sh prebuilt [daeuniverse 源码目录] | Cores.sh toolchain
+# 核心二进制供给与 init 补丁
+# 用法：Cores.sh prebuilt [daeuniverse 源码目录] | Cores.sh toolchain | Cores.sh patch-init [init 文件]
 
 set -uo pipefail
 
@@ -13,7 +13,118 @@ RUST_CHANNEL="1.100.0"
 EBPF_CHANNEL="nightly-2026-10-20"
 CARGO_ZIGBUILD_VERSION="0.24.1"
 
+# daeuniverse init DNS 补丁：掏空 hijack/restore_resolv_conf。
+# mv 原子替换丢执行位（0755->0644），luci.mk cp -pR 原样保留会让 S96 起不来；
+# 故 mv 前还原权限、mv 后复查结构与执行位。
+DAEU_MARK='不接管 /tmp/resolv.conf'
+
+# 读权限位，GNU/BSD 兼容
+daeu_file_mode() {
+	local f="$1" m
+	[ -f "$f" ] || return 1
+	if m="$(stat -c '%a' "$f" 2>/dev/null)" && [ -n "$m" ]; then
+		printf '%s\n' "$m"
+		return 0
+	fi
+	if m="$(stat -f '%Lp' "$f" 2>/dev/null)" && [ -n "$m" ]; then
+		printf '%s\n' "$m"
+		return 0
+	fi
+	return 1
+}
+
+# 函数头后塞 return 0，跳过原函数体到 }；未闭合视为失败
+daeu_init_patch_stream() {
+	awk '
+		/^[[:space:]]*(hijack|restore)_resolv_conf\(\)[[:space:]]*\{[[:space:]]*$/ {
+			print
+			print "    return 0  # 不接管 /tmp/resolv.conf，dnsmasq 上游归 netifd"
+			skip = 1
+			next
+		}
+		skip && /^\}[[:space:]]*$/ { skip = 0; print; next }
+		skip { next }
+		{ print }
+		END { exit (skip ? 1 : 0) }
+	' "$1"
+}
+
+# 结构校验：两个函数体都只剩一行 return 0，无残留/未闭合
+daeu_init_structure_ok() {
+	awk '
+		/^[[:space:]]*(hijack|restore)_resolv_conf\(\)[[:space:]]*\{[[:space:]]*$/ {
+			inside = 1; lines = 0; body_ok = 1; next
+		}
+		inside {
+			if ($0 ~ /^\}[[:space:]]*$/) {
+				if (lines != 1 || !body_ok) bad = 1
+				else ok++
+				inside = 0; next
+			}
+			if ($0 ~ /^[[:space:]]*$/) next
+			lines++
+			if ($0 !~ /^[[:space:]]*return 0([[:space:]]|$)/) body_ok = 0
+		}
+		END { exit ((ok == 2 && !bad && !inside) ? 0 : 1) }
+	' "$1"
+}
+
+# 综合校验：结构 / 标记数 / sh 语法
+daeu_init_patch_ok() {
+	local init="$1" n
+	[ -f "$init" ] || return 1
+	daeu_init_structure_ok "$init" || return 1
+	n="$(grep -c "$DAEU_MARK" "$init" 2>/dev/null || true)"
+	[ "${n:-0}" -eq 2 ] || return 1
+	command -v sh >/dev/null 2>&1 && { sh -n "$init" 2>/dev/null || return 1; }
+	return 0
+}
+
+patch_daeu_init() {
+	local init="${1:-$PWD/luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse}"
+	local dir base tmp want
+	if [ ! -f "$init" ]; then
+		echo "::error::找不到 $init —— luci-app-daeuniverse 的 init 补丁没打上"
+		return 1
+	fi
+	dir="$(dirname "$init")"
+	base="$(basename "$init")"
+	want="$(daeu_file_mode "$init")" || want=""
+	# 同目录 mktemp，rename 才原子
+	tmp="$(mktemp "$dir/.$base.XXXXXX")" || {
+		echo "::error::init 补丁失败（临时文件建不出来：$dir）"
+		return 1
+	}
+	daeu_init_patch_stream "$init" >"$tmp" || {
+		rm -f "$tmp"
+		echo "::error::init 补丁失败（awk 写入失败或函数体没闭合）"
+		return 1
+	}
+	# 先校验临时文件再覆盖，失败时原文件一字节不动
+	if ! daeu_init_patch_ok "$tmp"; then
+		rm -f "$tmp"
+		echo "::error::init 补丁结构不对 —— DNS 遮罩没生效，中止构建"
+		return 1
+	fi
+	# mv 不继承权限：原文件可执行就还原原权限，否则强制 0755
+	if [ -x "$init" ] && [ -n "$want" ]; then
+		chmod "$want" "$tmp" || { rm -f "$tmp"; echo "::error::init 补丁失败（权限还原：$want）"; return 1; }
+	else
+		echo "::warning::$init 上游没有执行位（${want:-未知}），强制 0755"
+		chmod 0755 "$tmp" || { rm -f "$tmp"; echo "::error::init 补丁失败（权限设置：0755）"; return 1; }
+	fi
+	mv -f "$tmp" "$init" || { rm -f "$tmp"; echo "::error::init 补丁失败（mv 覆盖）"; return 1; }
+	[ -x "$init" ] || {
+		echo "::error::$init 打补丁后不可执行（权限 $(daeu_file_mode "$init" || echo unknown)）—— 固件里 S96 会启动失败"
+		return 1
+	}
+	echo "init 补丁已生效：$init（权限 $(daeu_file_mode "$init" || echo unknown)）"
+}
+
 case "${1:-}" in
+patch-init)
+	patch_daeu_init "${2:-}" || exit 1
+	;;
 prebuilt)
 
 REPO_DIR="${2:-.}"
@@ -316,7 +427,7 @@ esac
 echo "[SUCCESS] honk toolchain ready (bpf-linker $BPF_LINKER_VERSION, zig $ZIG_VERSION, cargo-zigbuild $CARGO_ZIGBUILD_VERSION)."
 	;;
 *)
-	echo "用法：$0 prebuilt [daeuniverse 源码目录] | $0 toolchain" >&2
+	echo "用法：$0 prebuilt [daeuniverse 源码目录] | $0 toolchain | $0 patch-init [init 文件]" >&2
 	exit 2
 	;;
 esac

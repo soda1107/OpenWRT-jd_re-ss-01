@@ -16,9 +16,8 @@
 | --- | --- |
 | `.github/workflows/` | `WRT-CORE` 公用核心、`QCA-6.18-VIKINGYFY` 调用方、`Auto-Clean` 月度触发、`Lint` 静态检查 |
 | `.github/scripts/` | 由 workflow 调用的脚本：`download-packages` 下载重试与 geodata 校验、`compile-firmware` 编译与串行重编、`package-firmware` 产物打包、`prune-stale-caches` 缓存清理、`prepare-build-host` 复用 runner 工具链 |
-| `test/` | 本地夹具测试，`bash test/run-tests.sh` 一键运行；覆盖缓存清理的当前 key 保留、日志失败包解析、产物打包、init 补丁前后的权限与 DNS 语义 |
 | `Config/` | `GENERAL.txt` 通用配置 + 设备配置 |
-| `Scripts/` | `function.sh` 生成配置、`Packages.sh` 插件源、`PatchDaeuInit.sh` daeuniverse init 的 DNS 补丁（保留执行位）、`Handles.sh` 上游修补、`Settings.sh` 固件细节、`AssertConfig.sh` 构建前断言、`Cores.sh` 核心二进制（预编译 / honk 工具链） |
+| `Scripts/` | `function.sh` 生成配置、`Packages.sh` 插件源、`Handles.sh` 上游修补、`Settings.sh` 固件细节、`AssertConfig.sh` 构建前断言、`Cores.sh` 核心二进制（prebuilt / toolchain）与 `patch-init` init DNS 补丁 |
 | `diy.sh` | 本地编译入口 |
 
 ## 本地编译
