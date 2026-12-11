@@ -89,15 +89,36 @@ done
 
 # overlay 的 init 不会生成 rc.d 链接
 DAEU_INIT_TREE="package/luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse"
-if [ -f "$DAEU_INIT_TREE" ] && [ "$(grep -c '不接管 /tmp/resolv.conf' "$DAEU_INIT_TREE")" -eq 2 ]; then
-	echo "  OK    daeuniverse init 已去掉 resolv 劫持"
-else
-	echo "::error::$DAEU_INIT_TREE 没有两个 return 0 标记 —— Packages.sh 的 init 补丁没生效，DNS 遮罩会失效"
+if [ ! -f "$DAEU_INIT_TREE" ]; then
+	echo "::error::找不到 $DAEU_INIT_TREE —— Packages.sh 的 init 补丁没打上"
 	fail=$((fail + 1))
+else
+	# 补丁走 awk 临时文件 + mv，mv 不继承权限；执行位丢了固件里 S96 就起不来
+	if [ -x "$DAEU_INIT_TREE" ]; then
+		echo "  OK    daeuniverse init 可执行（权限 $(stat -c '%a' "$DAEU_INIT_TREE" 2>/dev/null || stat -f '%Lp' "$DAEU_INIT_TREE" 2>/dev/null || echo '?')）"
+	else
+		echo "::error::$DAEU_INIT_TREE 不可执行 —— Packages.sh 打补丁时丢了执行位，固件里 /etc/init.d/daeuniverse 会 Permission denied"
+		fail=$((fail + 1))
+	fi
+	if [ "$(grep -c '不接管 /tmp/resolv.conf' "$DAEU_INIT_TREE")" -eq 2 ]; then
+		echo "  OK    daeuniverse init 已去掉 resolv 劫持"
+	else
+		echo "::error::$DAEU_INIT_TREE 没有两个 return 0 标记 —— Packages.sh 的 init 补丁没生效，DNS 遮罩会失效"
+		fail=$((fail + 1))
+	fi
+	# 补丁截断（函数体没闭合）时标记数可能刚好还是 2，用 sh -n 兜底
+	if ! sh -n "$DAEU_INIT_TREE" 2>/dev/null; then
+		echo "::error::$DAEU_INIT_TREE 语法不合法 —— init 补丁把脚本改坏了"
+		fail=$((fail + 1))
+	fi
 fi
 
-if [ -L files/etc/rc.d/S95daeuniverse-cgroup ]; then
+# 软链要能落到真实文件且可执行，断链/丢执行位的 overlay 同样是启动失败
+if [ -L files/etc/rc.d/S95daeuniverse-cgroup ] && [ -x files/etc/rc.d/S95daeuniverse-cgroup ]; then
 	echo "  OK    files/etc/rc.d/S95daeuniverse-cgroup"
+elif [ -L files/etc/rc.d/S95daeuniverse-cgroup ]; then
+	echo "::error::files/etc/rc.d/S95daeuniverse-cgroup 是符号链接但目标不可执行（$(readlink files/etc/rc.d/S95daeuniverse-cgroup)）—— 开机不会提前开 cgroup 内存控制器"
+	fail=$((fail + 1))
 else
 	echo "::error::files/etc/rc.d/S95daeuniverse-cgroup 不是符号链接 —— 开机不会提前开 cgroup 内存控制器"
 	fail=$((fail + 1))
@@ -144,6 +165,9 @@ if [[ "${WRT_CONFIG:-}" == *"NOWIFI"* ]]; then
 	# 上游 ipq60xx/target.mk 默认带 kmod-nss-wifi-drv，NOWIFI 下没有 WiFi 可加速
 	if has_sym "CONFIG_PACKAGE_kmod-nss-wifi-drv=y"; then
 		echo "::error::kmod-nss-wifi-drv 仍被启用 —— 会白编 NSS 固件并多启一个 NSS 核"
+		# 显式 =n 压得住 default，压不住 select
+		has_sym "CONFIG_ATH11K_NSS_WIFI=y" &&
+			echo "::error::根源是 ATH11K_NSS_WIFI，它会 select 这个包，得连它一起关"
 		fail=$((fail + 1))
 	fi
 fi

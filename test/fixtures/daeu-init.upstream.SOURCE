@@ -1,0 +1,24 @@
+夹具来源（逐字复制，未做任何改动）
+================================
+
+文件：test/fixtures/daeu-init.upstream
+用途：Scripts/PatchDaeuInit.sh 的回归测试夹具（真实上游文件，不是手写样例）
+
+仓库：https://github.com/QiuSimons/luci-app-daeuniverse
+提交：5d51e071d97ef5e4ac2ecc339fc96b025bcc52c8
+路径：luci-app-daeuniverse/root/etc/init.d/daeuniverse
+Git 模式：100755
+sha256：6fad5e9b6858375345ea366127498693d98b57b8e86c1e2bd3c8c7876daee085
+
+上游许可证：Apache License 2.0（见上游仓库 license 声明）
+本仓库其余代码为 MIT；该文件仅作为测试输入保留原样。
+
+为什么钉住这个文件：
+  - 线上故障是 init 在打过 DNS 补丁后从 0755 变成 0644；
+  - 测试要证明「补丁前可执行 / 补丁后仍可执行 / 两个函数被掏空且其余语义不变」；
+  - sha256 固定，夹具被无意改动时测试会直接失败，而不是静默放行。
+
+上游若升级到新版本，更新步骤：
+  1. 按新提交重新取该文件覆盖 test/fixtures/daeu-init.upstream；
+  2. 更新 test/patch-daeu-init.test.sh 里的 FIXTURE_SHA256 与行数断言；
+  3. 重跑 bash test/patch-daeu-init.test.sh，确认两个函数名与函数体行数假设仍然成立。

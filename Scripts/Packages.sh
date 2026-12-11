@@ -127,43 +127,17 @@ UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac sing-bo
 UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
 
 # 掏空会顶掉 dnsmasq 的 DNS 遮罩
+# 补丁本身抽在 Scripts/PatchDaeuInit.sh：它必须在 mv 之前还原执行位，
+# 否则 root/etc/init.d/daeuniverse 会从 0755 掉成 0644，固件里 S96 起不来。
 DAEU_INIT=./luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse
-if [ -f "$DAEU_INIT" ]; then
-	awk '
-		/^[[:space:]]*(hijack|restore)_resolv_conf\(\)[[:space:]]*\{[[:space:]]*$/ {
-			print
-			print "    return 0  # 不接管 /tmp/resolv.conf，dnsmasq 上游归 netifd"
-			skip = 1
-			next
-		}
-		skip && /^[[:space:]]*\}[[:space:]]*$/ {
-			skip = 0
-			print
-			next
-		}
-		skip {
-			next
-		}
-		{ print }
-	' "$DAEU_INIT" >"$DAEU_INIT.new" || {
-		echo "::error::luci-app-daeuniverse 的 init 打补丁失败（awk 写入失败）"
-		exit 1
-	}
-	mv "$DAEU_INIT.new" "$DAEU_INIT"
-	# 两个函数都必须变成单行 return 0，且标记数正好 2
-	if [ "$(grep -c '不接管 /tmp/resolv.conf' "$DAEU_INIT")" -ne 2 ] ||
-		! awk '
-			prev ~ /^(hijack|restore)_resolv_conf\(\)[[:space:]]*\{/ && /return 0/ { n++ }
-			{ prev = $0 }
-			END { exit (n == 2 ? 0 : 1) }
-		' "$DAEU_INIT"; then
-		echo "::error::luci-app-daeuniverse 的 init 补丁结构不对 —— DNS 遮罩没生效，中止构建"
-		exit 1
-	fi
-else
-	echo "::error::找不到 $DAEU_INIT —— luci-app-daeuniverse 的 init 补丁没打上"
+DAEU_PATCH="$WORKSPACE/Scripts/PatchDaeuInit.sh"
+if [ ! -f "$DAEU_PATCH" ]; then
+	echo "::error::找不到 $DAEU_PATCH —— luci-app-daeuniverse 的 init 补丁没打上"
 	exit 1
 fi
+# shellcheck source=PatchDaeuInit.sh
+source "$DAEU_PATCH"
+patch_daeu_init "$DAEU_INIT" || exit 1
 
 rm -rf ../feeds/luci/applications/luci-app-{passwall*,mosdns,dockerman,bypass*}
 # feeds 在 package/ 下是软链，要一起删

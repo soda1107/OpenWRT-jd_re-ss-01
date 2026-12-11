@@ -22,10 +22,21 @@ jobs:
           sudo -E apt-get update -qq
           sudo -E apt-get install -y -qq shellcheck
           shellcheck --version
-          shellcheck -S error -x -s bash diy.sh Scripts/*.sh .github/scripts/*.sh
+          shellcheck -S error -x -s bash diy.sh Scripts/*.sh .github/scripts/*.sh \
+            test/run-tests.sh test/*.test.sh test/lib/gh
           # files/ 下的脚本按 shebang 过滤，新加文件自动覆盖
           find files -type f -exec sh -c 'head -n1 "$1" | grep -qE "^#!.*(sh|bash)" && printf "%s\0" "$1"' _ {} \; |
             xargs -0 -r shellcheck -S error
+
+  local-tests:
+    name: local-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: run-tests
+        # 纯 bash 夹具测试，无外部依赖；覆盖缓存清理保留逻辑与产物打包
+        run: bash test/run-tests.sh
 
   actionlint:
     name: actionlint
