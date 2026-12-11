@@ -212,6 +212,21 @@ jobs:
 
           bash $GITHUB_WORKSPACE/Scripts/AssertConfig.sh
 
+      - name: Compute Toolchain Fingerprint
+        if: env.WRT_TEST != 'true'
+        run: |
+          cd ./wrt/
+          # 上游每天有提交，用 commit 做 key 等于永不命中（实测每次白扔 60 分钟重建 tools+toolchain）
+          for p in tools toolchain include rules.mk config target/linux/qualcommax/Makefile; do
+            [ -e "$p" ] || { echo "::error::工具链指纹路径缺失：$p"; exit 1; }
+          done
+          FP=$({
+            git ls-tree -r HEAD -- tools toolchain include rules.mk config target/linux/qualcommax/Makefile
+            grep -E '^CONFIG_(GCC|BINUTILS|CCACHE|TARGET_ARCH|TARGET_OPTIM|TARGET_CPU|TARGET_FPU|TARGET_CFLAGS|USE_MUSL|MUSL|BUILD_ALL_HOST_TOOLS|EXTERNAL_TOOLCHAIN|SDK|BPF_TOOLCHAIN|USE_LLVM|USE_MOLD|GDB|DWARVES)[A-Z_0-9]*=' .config || true
+          } | sha256sum | cut -c1-16)
+          echo "工具链指纹 $FP（tools/toolchain/include 等内容 + 影响工具链的配置项）"
+          echo "WRT_TC_FP=$FP" >> "$GITHUB_ENV"
+
       - name: Cache Wrt Build - 下载缓存（dl，与 commit 无关）
         id: cache-dl
         if: env.WRT_TEST != 'true'
@@ -223,10 +238,10 @@ jobs:
           restore-keys: |
             dl-${{ env.WRT_ARCH }}-
 
-      - name: Cache Wrt Build - 编译器缓存（ccache，滚动 key）
+      - name: Restore ccache（滚动 key，失败也保存）
         id: cache-ccache
         if: env.WRT_TEST != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             wrt/.ccache/
@@ -234,17 +249,16 @@ jobs:
           restore-keys: |
             ccache-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-
 
-      - name: Cache Wrt Build - 工具链（host/toolchain，随源码 commit 变）
+      - name: Cache Wrt Build - 工具链（host/toolchain，按内容指纹）
         id: cache-toolchain
         if: env.WRT_TEST != 'true'
         uses: actions/cache@v4
         with:
+          # 不设 restore-keys：指纹不符时恢复出来的工具链也不敢用，白下载 200MB
           path: |
             wrt/staging_dir/host/
             wrt/staging_dir/toolchain-*/
-          key: toolchain-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ env.WRT_BRANCH }}-${{ env.WRT_HASH }}
-          restore-keys: |
-            toolchain-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ env.WRT_BRANCH }}-
+          key: toolchain-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ env.WRT_BRANCH }}-${{ env.WRT_TC_FP }}
 
       - name: Cache Wrt Build - 目标包（staging/target，随配置变）
         id: cache-target
@@ -257,25 +271,53 @@ jobs:
           restore-keys: |
             ${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ env.WRT_BRANCH }}-${{ env.WRT_CONFIG }}-
 
-      - name: Refresh 工具链 stamp（来源 commit 一致才刷新，否则让 make 自行重建）
+      - name: Refresh 工具链 stamp（缓存命中且指纹一致才复用）
         if: env.WRT_TEST != 'true'
+        env:
+          TC_HIT: ${{ steps.cache-toolchain.outputs.cache-hit }}
         run: |
-          MARKER="./wrt/staging_dir/host/.toolchain-commit"
-          CACHED=$(cat "$MARKER" 2>/dev/null || echo "none")
-          echo "工具链缓存来源 commit: $CACHED / 当前: ${WRT_HASH:-none}"
-          if [ "$CACHED" = "$WRT_HASH" ] && [ -n "$WRT_HASH" ]; then
-            echo "来源一致，刷新 stamp 直接复用工具链"
-            find "./wrt/staging_dir" -mindepth 1 -maxdepth 1 -type d ! -name "target-*" | while read -r dir; do
-                find "$dir" -type d -name "stamp" | while read -r s; do
-                    find "$s" -type f -exec touch {} +
-                done
-            done
-          else
-            echo "来源不一致或首次构建，不刷新 stamp，由 make 判断是否需要重建工具链"
+          cd ./wrt/
+
+          MARKER="staging_dir/host/.toolchain-fingerprint"
+          CACHED=$(cat "$MARKER" 2>/dev/null || echo none)
+          echo "工具链缓存指纹: $CACHED / 当前: ${WRT_TC_FP:-none}"
+
+          reuse=1
+          if [ "$TC_HIT" != 'true' ]; then
+            echo "缓存未命中，本次重建 tools+toolchain"
+            reuse=0
+          elif [ "$CACHED" != "${WRT_TC_FP:-none}" ]; then
+            echo "::warning::缓存指纹不一致（$CACHED ≠ ${WRT_TC_FP:-none}），不复用"
+            reuse=0
           fi
-          # 记录来源 commit，随缓存保存
-          mkdir -p "./wrt/staging_dir/host"
-          echo "$WRT_HASH" > "$MARKER"
+
+          if [ "$reuse" = "1" ]; then
+            for t in staging_dir/host/bin/sed staging_dir/host/bin/tar; do
+              { [ -x "$t" ] && "$t" --version >/dev/null 2>&1; } ||
+                { echo "::warning::host 工具不可用：$t，不复用"; reuse=0; }
+            done
+            CC=$(find staging_dir/toolchain-*/bin -maxdepth 1 -name '*-gcc' -print -quit 2>/dev/null || true)
+            if [ -z "$CC" ] || ! "$CC" --version >/dev/null 2>&1; then
+              echo "::warning::交叉编译器不可用（${CC:-未找到}），不复用"
+              reuse=0
+            fi
+          fi
+
+          if [ "$reuse" = "1" ]; then
+            echo "复用工具链：$("$CC" --version | head -n 1)"
+            # 源码是刚 clone 的，所有文件都比 stamp 新，先统一刷新
+            find staging_dir -path 'staging_dir/target-*' -prune -o -type d -name stamp -print 2>/dev/null |
+              while IFS= read -r s; do find "$s" -type f -exec touch {} +; done || true
+            # 门控 stamp 必须最后刷：timestamp.pl 会把比它新的前置文件判成需要重建
+            find staging_dir/host/stamp staging_dir/toolchain-*/stamp -maxdepth 1 -type f \
+              \( -name '.tools_compile*' -o -name '.toolchain_compile*' \) -exec touch {} + 2>/dev/null || true
+          else
+            echo "不刷新 stamp，由 make 判断是否需要重建工具链"
+          fi
+
+          # 指纹随缓存保存，下次据此判断能否复用
+          mkdir -p staging_dir/host
+          echo "${WRT_TC_FP:-none}" > "$MARKER"
 
       - name: Download Packages
         if: env.WRT_TEST != 'true'
@@ -394,6 +436,16 @@ jobs:
           fi
           exit 1
 
+      - name: Save ccache
+        # 失败也保存（否则改一行重跑要从零编译），但编译真跑过才存，存失败不影响结论
+        if: always() && env.WRT_TEST != 'true' && hashFiles('build.log') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            wrt/.ccache/
+          key: ccache-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Report Core Source
         if: env.WRT_TEST != 'true'
         run: |
@@ -402,6 +454,12 @@ jobs:
             echo "::notice::核心使用预编译二进制：$MARK"
           else
             echo "::notice::未见预编译标记，核心为本机源码编译（或命中缓存未重编）"
+          fi
+          # 工具链缓存是否真的复用，一眼就能看出来
+          if grep -qE 'make\[[0-9]\] -C (tools|toolchain)/[^ ]+ (compile|install)' build.log 2>/dev/null; then
+            echo "::notice::本次重建了 tools/toolchain —— 工具链缓存没有复用"
+          else
+            echo "::notice::tools/toolchain 全部复用缓存，未重建"
           fi
 
       - name: Upload Build Logs
@@ -413,6 +471,7 @@ jobs:
             build.log
             build-retry.log
             build-serial.log
+            download.log
             wrt/logs/
             wrt/.config
           retention-days: 7
@@ -458,7 +517,8 @@ jobs:
           echo "=== cache sizes ==="
           du -sh ./dl ./.ccache ./staging_dir ./build_dir 2>/dev/null || true
           echo "=== ccache stats ==="
-          ccache -s 2>/dev/null | head -20 || true
+          # 构建用的缓存目录是 ./.ccache，直接 ccache -s 读的是 ~/.ccache（永远是 0）
+          CCACHE_DIR=$PWD/.ccache ccache -s 2>/dev/null | head -20 || true
 
       - name: Package Firmware
         run: |

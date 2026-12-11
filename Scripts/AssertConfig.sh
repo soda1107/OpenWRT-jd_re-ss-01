@@ -141,6 +141,11 @@ if [[ "${WRT_CONFIG:-}" == *"NOWIFI"* ]]; then
 	if [ -d "package/network/services/hostapd" ] || [ -d "package/firmware/ipq-wifi" ]; then
 		echo "::warning::remove_wifi 应该删除 hostapd / ipq-wifi 目录，但源码树里仍存在"
 	fi
+	# 上游 ipq60xx/target.mk 默认带 kmod-nss-wifi-drv，NOWIFI 下没有 WiFi 可加速
+	if has_sym "CONFIG_PACKAGE_kmod-nss-wifi-drv=y"; then
+		echo "::error::kmod-nss-wifi-drv 仍被启用 —— 会白编 NSS 固件并多启一个 NSS 核"
+		fail=$((fail + 1))
+	fi
 fi
 
 echo "===== 断言结果：$fail 项失败 ====="

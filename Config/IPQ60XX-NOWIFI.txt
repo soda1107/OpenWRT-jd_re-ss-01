@@ -5,3 +5,6 @@ CONFIG_TARGET_qualcommax_ipq60xx=y
 # CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_Default is not set
 
 CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y
+
+# 上游 ipq60xx 子目标默认带 NSS WiFi 驱动，NOWIFI 下只会白启一个 NSS 核
+# CONFIG_PACKAGE_kmod-nss-wifi-drv is not set
