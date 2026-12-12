@@ -1,7 +1,5 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# 下载源码包。由 WRT-CORE.yml 的 "Download Packages" 步骤调用。
-# 行为与原先的内联 Bash 一致：整体重试 3 次 -> 失败包串行补下 -> geodata 真实性与哈希校验。
 # 用法：download-packages.sh [源码树目录，默认 wrt]（日志写到源码树的上级目录）
 
 set -eo pipefail
@@ -16,8 +14,7 @@ else
 	JOBS="${DOWNLOAD_JOBS:-4}"
 fi
 
-# 从 make download 日志里提取失败包名。
-# make download 可能打印包级 ERROR 却仍返回 0，所以退出码之外还要看日志。
+# make download 可能打印 ERROR 却返回 0，须结合日志判断失败包。
 failed_packages() {
 	local log="${1:-}"
 	[ -n "$log" ] || return 0
@@ -25,7 +22,6 @@ failed_packages() {
 	sed -n -E 's#.*ERROR: (package/[^ ]+).*failed.*#\1#p' "$log" | sort -u | head -20
 }
 
-# geodata 必须真实落盘，且与解析出的 SHA 一致
 verify_geodata() {
 	local sha empty
 	sha="$(awk 'NF==2 {print $2}' "$GEODATA_CACHE" 2>/dev/null | head -n 1)"
@@ -41,7 +37,7 @@ verify_geodata() {
 	else
 		echo "::warning::没有解析到 geodata SHA，跳过 rules.zip 哈希校验"
 	fi
-	# .lock 天生 0 字节，需排除
+	# .lock 是 0 字节，排除。
 	empty="$(find dl -type f -size 0 ! -path 'dl/go-mod-cache/*' ! -name '*.lock' 2>/dev/null || true)"
 	if [ -n "$empty" ]; then
 		echo "::warning::发现 0 字节文件（可能是下载残留，请留意）："
@@ -82,7 +78,6 @@ main() {
 	return 0
 }
 
-# 被 source（单元测试）时不执行主流程
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	main "$@"
 fi

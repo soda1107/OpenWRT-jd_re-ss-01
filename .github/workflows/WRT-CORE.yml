@@ -216,7 +216,7 @@ jobs:
         if: env.WRT_TEST != 'true'
         run: |
           cd ./wrt/
-          # 上游每天有提交，用 commit 做 key 等于永不命中（实测每次白扔 60 分钟重建 tools+toolchain）
+          # 内容指纹，非 commit（否则永不命中）。
           for p in tools toolchain include rules.mk config target/linux/qualcommax/Makefile; do
             [ -e "$p" ] || { echo "::error::工具链指纹路径缺失：$p"; exit 1; }
           done
@@ -224,7 +224,8 @@ jobs:
             git ls-tree -r HEAD -- tools toolchain include rules.mk config target/linux/qualcommax/Makefile
             grep -E '^CONFIG_(GCC|BINUTILS|CCACHE|TARGET_ARCH|TARGET_OPTIM|TARGET_CPU|TARGET_FPU|TARGET_CFLAGS|USE_MUSL|MUSL|BUILD_ALL_HOST_TOOLS|EXTERNAL_TOOLCHAIN|SDK|BPF_TOOLCHAIN|USE_LLVM|USE_MOLD|GDB|DWARVES)[A-Z_0-9]*=' .config || true
           } | sha256sum | cut -c1-16)
-          echo "工具链指纹 $FP（tools/toolchain/include 等内容 + 影响工具链的配置项）"
+          echo "工具链指纹 $FP"
+          echo "工具链缓存 key: toolchain-${WRT_ARCH}-${WRT_TARGET}-${WRT_BRANCH}-$FP"
           echo "WRT_TC_FP=$FP" >> "$GITHUB_ENV"
 
       - name: Cache Wrt Build - 下载缓存（dl，与 commit 无关）
@@ -249,12 +250,20 @@ jobs:
           restore-keys: |
             ccache-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-
 
+      - name: Configure ccache max_size
+        if: env.WRT_TEST != 'true'
+        # restore 后写入，避免被旧配置覆盖；不影响 key。
+        run: |
+          mkdir -p ./wrt/.ccache
+          printf 'max_size = 8.0G\n' > ./wrt/.ccache/ccache.conf
+          echo "ccache max_size 已设为 8.0G（$(cat ./wrt/.ccache/ccache.conf | tr -d '\n')）"
+
       - name: Cache Wrt Build - 工具链（host/toolchain，按内容指纹）
         id: cache-toolchain
         if: env.WRT_TEST != 'true'
         uses: actions/cache@v4
         with:
-          # 不设 restore-keys：指纹不符时恢复出来的工具链也不敢用，白下载 200MB
+          # 无 restore-keys：指纹不符的工具链不可用，白下载 200MB。
           path: |
             wrt/staging_dir/host/
             wrt/staging_dir/toolchain-*/
@@ -305,32 +314,29 @@ jobs:
 
           if [ "$reuse" = "1" ]; then
             echo "复用工具链：$("$CC" --version | head -n 1)"
-            # 源码是刚 clone 的，所有文件都比 stamp 新，先统一刷新
+            # 刷新新 clone 带来的时间戳。
             find staging_dir -path 'staging_dir/target-*' -prune -o -type d -name stamp -print 2>/dev/null |
               while IFS= read -r s; do find "$s" -type f -exec touch {} +; done || true
-            # 门控 stamp 必须最后刷：timestamp.pl 会把比它新的前置文件判成需要重建
+            # 门控 stamp 最后刷，否则会被判为需重建。
             find staging_dir/host/stamp staging_dir/toolchain-*/stamp -maxdepth 1 -type f \
               \( -name '.tools_compile*' -o -name '.toolchain_compile*' \) -exec touch {} + 2>/dev/null || true
           else
             echo "不刷新 stamp，由 make 判断是否需要重建工具链"
           fi
 
-          # 指纹随缓存保存，下次据此判断能否复用
           mkdir -p staging_dir/host
           echo "${WRT_TC_FP:-none}" > "$MARKER"
 
       - name: Download Packages
         if: env.WRT_TEST != 'true'
-        # 3 次重试、失败包串行补下、geodata 校验都在脚本里，便于 shellcheck 与本地测试
         run: bash "$GITHUB_WORKSPACE/.github/scripts/download-packages.sh"
 
       - name: Compile Firmware
         if: env.WRT_TEST != 'true'
-        # 并行编译 -> 失败包串行重编 -> 整体重试 -> 包级日志，全部在脚本里
         run: bash "$GITHUB_WORKSPACE/.github/scripts/compile-firmware.sh"
 
       - name: Save ccache
-        # 失败也保存（否则改一行重跑要从零编译），但编译真跑过才存，存失败不影响结论
+        # 失败也保存，避免重跑从零编译；存失败不影响结论。
         if: always() && env.WRT_TEST != 'true' && hashFiles('build.log') != ''
         continue-on-error: true
         uses: actions/cache/save@v4
@@ -341,14 +347,17 @@ jobs:
 
       - name: Report Core Source
         if: env.WRT_TEST != 'true'
+        # 来源：Cores.sh 写入 $GITHUB_WORKSPACE/packages.lock 的 <name>-prebuilt 行
         run: |
-          MARK="$(grep -o 'using prebuilt [a-z-]*' build.log 2>/dev/null | sort -u | tr '\n' ' ')"
-          if [ -n "$MARK" ]; then
-            echo "::notice::核心使用预编译二进制：$MARK"
+          LOCK_FILE="${GITHUB_WORKSPACE:-.}/packages.lock"
+          PREBUILT="$(grep -E '^(honk|dae)-prebuilt ' "$LOCK_FILE" 2>/dev/null |
+            awk '{print $1}' | sed 's/-prebuilt$//' | sort -u | tr '\n' ' ')"
+          N="$(printf '%s' "$PREBUILT" | wc -w | tr -d ' ')"
+          if [ "${N:-0}" -gt 0 ]; then
+            echo "::notice::核心使用预编译二进制：${N}/2（$(printf '%s' "$PREBUILT" | sed 's/ $//')）"
           else
-            echo "::notice::未见预编译标记，核心为本机源码编译（或命中缓存未重编）"
+            echo "::notice::核心使用预编译二进制：0/2 —— 无预编译记录，回退源码编译"
           fi
-          # 工具链缓存是否真的复用，一眼就能看出来
           if grep -qE 'make\[[0-9]\] -C (tools|toolchain)/[^ ]+ (compile|install)' build.log 2>/dev/null; then
             echo "::notice::本次重建了 tools/toolchain —— 工具链缓存没有复用"
           else
@@ -373,14 +382,14 @@ jobs:
           include-hidden-files: true
 
       - name: Prune Stale Caches
-        #成功才清理；正在复用的那份不删；本次刚 save 的 ccache key 显式保留
+        # 复用中的不删；本次刚 save 的 ccache key 显式保留。
         if: ${{ success() && env.WRT_TEST != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DL_HIT: ${{ steps.cache-dl.outputs.cache-hit }}
           TC_HIT: ${{ steps.cache-toolchain.outputs.cache-hit }}
           TG_HIT: ${{ steps.cache-target.outputs.cache-hit }}
-          # 必须与 "Save ccache" 的 key 完全一致，否则保留逻辑失效
+          # 必须与 Save ccache 的 key 完全一致。
           KEEP_KEY: ccache-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/prune-stale-caches.sh"
 
@@ -397,16 +406,17 @@ jobs:
           echo "======================="
           echo "=== cache sizes ==="
           du -sh ./dl ./.ccache ./staging_dir ./build_dir 2>/dev/null || true
+          echo "=== ccache config ==="
+          cat ./.ccache/ccache.conf 2>/dev/null || echo "(无 ccache.conf)"
           echo "=== ccache stats ==="
-          # 构建用的缓存目录是 ./.ccache，直接 ccache -s 读的是 ~/.ccache（永远是 0）
+          # 构建缓存是 ./.ccache；默认 ccache -s 读 ~/.ccache 恒为 0。
           CCACHE_DIR=$PWD/.ccache ccache -s 2>/dev/null | head -20 || true
 
       - name: Package Firmware
-        # 改名、清理构建元数据、生成 sha256sums 都在脚本里；TEST 模式只出配置与构建信息
         run: bash "$GITHUB_WORKSPACE/.github/scripts/package-firmware.sh"
 
       - name: Upload Config Artifact
-        # TEST=true 只验证配置，结果必须能直接下载；不发布固件
+        # TEST=true 只验证配置并上传产物，不发布。
         if: ${{ always() && env.WRT_TEST == 'true' }}
         uses: actions/upload-artifact@v4
         with:

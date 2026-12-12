@@ -4,7 +4,6 @@
 
 set -uo pipefail
 
-# 避免 clone 卡在认证提示
 export GIT_TERMINAL_PROMPT=0
 
 WORKSPACE="${GITHUB_WORKSPACE:-$(dirname "$(dirname "$(realpath "$0")")")}"
@@ -91,7 +90,6 @@ UPDATE_PACKAGE "noobwrt" "nooblk-98/luci-theme-noobwrt" "master"
 UPDATE_PACKAGE "shadcn" "eamonxg/luci-theme-shadcn" "main"
 UPDATE_PACKAGE "theme-fluent" "LazuliKao/luci-theme-fluent" "main"
 UPDATE_PACKAGE "footstrap" "VizzleTF/luci-theme-footstrap" "main"
-# footstrap 包在子目录且与仓库同名，pkg 模式会自拷贝失败
 if [ -d ./luci-theme-footstrap/luci-theme-footstrap ]; then
 	rm -rf ./footstrap.tmp
 	mv ./luci-theme-footstrap ./footstrap.tmp &&
@@ -126,12 +124,10 @@ UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac sing-bo
 #UPDATE_PACKAGE "vnt" "lmq8267/luci-app-vnt" "main"
 UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
 
-# DNS 补丁（保留执行位）已并入 Cores.sh patch-init
 DAEU_INIT=./luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse
 bash "$WORKSPACE/Scripts/Cores.sh" patch-init "$DAEU_INIT" || exit 1
 
 rm -rf ../feeds/luci/applications/luci-app-{passwall*,mosdns,dockerman,bypass*}
-# feeds 在 package/ 下是软链，要一起删
 rm -f ./feeds/luci/luci-app-{passwall*,mosdns,dockerman,bypass*}
 rm -rf ../feeds/packages/net/v2ray-geodata
 rm -rf ./feeds/packages/net/v2ray-geodata

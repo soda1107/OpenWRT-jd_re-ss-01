@@ -31,7 +31,6 @@ CONFIG_PACKAGE_luci-theme-footstrap
 CONFIG_PACKAGE_luci-app-tailscale
 CONFIG_PACKAGE_tailscale
 "
-# 只有 argon 带 -config 包
 if [ "$THEME" = "argon" ]; then
 	REQUIRED="$REQUIRED
 CONFIG_PACKAGE_luci-app-argon-config"
@@ -87,7 +86,6 @@ for f in \
 	fi
 done
 
-# overlay 的 init 不会生成 rc.d 链接
 DAEU_INIT_TREE="package/luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse"
 if [ ! -f "$DAEU_INIT_TREE" ]; then
 	echo "::error::找不到 $DAEU_INIT_TREE —— Packages.sh 的 init 补丁没打上"
@@ -125,7 +123,6 @@ else
 fi
 
 echo "===== 4) dae 必须是 kdae（带 api 段）====="
-# feeds 的同名 dae 是上游版，无 api 段
 DAE_MK="package/luci-app-daeuniverse/dae/Makefile"
 if [ -e "package/feeds/packages/dae" ]; then
 	echo "::error::package/feeds/packages/dae 仍存在 —— 会与 kdae 包同名冲突，dae 核心可能退化成上游版本"

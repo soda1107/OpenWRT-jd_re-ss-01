@@ -1,7 +1,5 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# 产物打包。由 WRT-CORE.yml 的 "Package Firmware" 步骤调用。
-# 行为与原先的内联 Bash 一致：写 .config/BUILD-INFO.txt/packages.lock，非 TEST 模式下改名、清理元数据、生成 sha256sums。
 # 用法：package-firmware.sh [源码树目录，默认 wrt]
 
 set -eo pipefail
@@ -46,7 +44,6 @@ main() {
 	echo "WRT_KVER=$(find ./bin/targets/ -type f -name "*.manifest" -exec grep -oP '^kernel - \K[\d\.]+' {} \;)" >>"$GITHUB_ENV"
 	echo "WRT_LIST=$(find ./bin/targets/ -type f -name "*.manifest" -exec grep -oP '^luci-(app|theme)[^ ]*' {} \; | tr '\n' ' ')" >>"$GITHUB_ENV"
 
-	# buildinfo/json/sha256sums/packages 是构建元数据，不随固件发布
 	find ./bin/targets/ -iregex ".*\(buildinfo\|json\|sha256sums\|packages\)$" -exec rm -rf {} +
 
 	local file ext name new_file
@@ -73,7 +70,6 @@ main() {
 	return 0
 }
 
-# 被 source（单元测试）时不执行主流程
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	main "$@"
 fi

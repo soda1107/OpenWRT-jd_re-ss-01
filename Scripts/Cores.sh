@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# 核心二进制供给与 init 补丁
 # 用法：Cores.sh prebuilt [daeuniverse 源码目录] | Cores.sh toolchain | Cores.sh patch-init [init 文件]
 
 set -uo pipefail
@@ -18,7 +17,6 @@ CARGO_ZIGBUILD_VERSION="0.24.1"
 # 故 mv 前还原权限、mv 后复查结构与执行位。
 DAEU_MARK='不接管 /tmp/resolv.conf'
 
-# 读权限位，GNU/BSD 兼容
 daeu_file_mode() {
 	local f="$1" m
 	[ -f "$f" ] || return 1
@@ -33,7 +31,6 @@ daeu_file_mode() {
 	return 1
 }
 
-# 函数头后塞 return 0，跳过原函数体到 }；未闭合视为失败
 daeu_init_patch_stream() {
 	awk '
 		/^[[:space:]]*(hijack|restore)_resolv_conf\(\)[[:space:]]*\{[[:space:]]*$/ {
@@ -49,7 +46,6 @@ daeu_init_patch_stream() {
 	' "$1"
 }
 
-# 结构校验：两个函数体都只剩一行 return 0，无残留/未闭合
 daeu_init_structure_ok() {
 	awk '
 		/^[[:space:]]*(hijack|restore)_resolv_conf\(\)[[:space:]]*\{[[:space:]]*$/ {
@@ -69,7 +65,6 @@ daeu_init_structure_ok() {
 	' "$1"
 }
 
-# 综合校验：结构 / 标记数 / sh 语法
 daeu_init_patch_ok() {
 	local init="$1" n
 	[ -f "$init" ] || return 1
@@ -90,7 +85,6 @@ patch_daeu_init() {
 	dir="$(dirname "$init")"
 	base="$(basename "$init")"
 	want="$(daeu_file_mode "$init")" || want=""
-	# 同目录 mktemp，rename 才原子
 	tmp="$(mktemp "$dir/.$base.XXXXXX")" || {
 		echo "::error::init 补丁失败（临时文件建不出来：$dir）"
 		return 1
@@ -100,7 +94,6 @@ patch_daeu_init() {
 		echo "::error::init 补丁失败（awk 写入失败或函数体没闭合）"
 		return 1
 	}
-	# 先校验临时文件再覆盖，失败时原文件一字节不动
 	if ! daeu_init_patch_ok "$tmp"; then
 		rm -f "$tmp"
 		echo "::error::init 补丁结构不对 —— DNS 遮罩没生效，中止构建"
@@ -144,7 +137,6 @@ pkg_version() {
 	sed -n 's/^PKG_VERSION:=//p' "$1" | head -n 1 | tr -d '\r[:space:]'
 }
 
-# ELF magic / 64 位 / 小端 / ET_EXEC|ET_DYN / EM_AARCH64
 elf_ok() {
 	local h
 	h="$(od -An -tx1 -N 20 "$1" 2>/dev/null | tr -d ' \n')"
@@ -157,7 +149,6 @@ elf_ok() {
 	return 0
 }
 
-# 从 ipk 解出 ./usr/bin/<bin>，校验是 aarch64 ELF
 extract_bin() {
 	local ipk="$1" bin="$2" out="$3" tmp
 	tmp="$(mktemp -d)"
@@ -175,7 +166,6 @@ extract_bin() {
 	return 0
 }
 
-# 取 aarch64_generic ipk 地址（expanded_assets 免 token）
 asset_url() {
 	local tag="$1" prefix="$2"
 	curl "${CURL_OPTS[@]}" "https://github.com/$REPO/releases/expanded_assets/$tag" 2>/dev/null |
@@ -202,7 +192,6 @@ WANT_TAG="daeuniverse_${LUCI_VER}-r${LUCI_REL}_honk_${HONK_VER//\~/_}_dae_${DAE_
 
 echo "预编译目标：luci $LUCI_VER-r$LUCI_REL / honk $HONK_VER / dae $DAE_VER"
 
-# 精确 tag 优先，再按短 hash 兜底
 TAGS=("$WANT_TAG")
 while read -r t; do
 	[ -n "$t" ] && [ "$t" != "$WANT_TAG" ] && TAGS+=("$t")
@@ -210,7 +199,6 @@ done < <(curl "${CURL_OPTS[@]}" "https://github.com/$REPO/releases" 2>/dev/null 
 	grep -oE "releases/tag/daeuniverse_[^\"]*" | sed 's|releases/tag/||' | sort -u |
 	grep "$HONK_HASH" | grep "$DAE_HASH")
 
-# qemu 跑 --version 验证
 qemu_check() {
 	local path="$1" want="$2" qemu="" out rc
 	for c in qemu-aarch64-static qemu-aarch64; do
@@ -231,7 +219,7 @@ qemu_check() {
 	return 0
 }
 
-# 先落盘再 grep -q，避免 SIGPIPE
+# 落盘再 grep，避免 SIGPIPE。
 verify_honk() {
 	local p="$1" strs rc=0
 	strs="$(mktemp)"

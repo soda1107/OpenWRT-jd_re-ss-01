@@ -76,7 +76,6 @@ function remove_wifi() {
 }
 
 function set_kernel_size() {
-  # jdcloud_re-ss-01 内核区 12M
   image_file='./target/linux/qualcommax/image/ipq60xx.mk'
   sed -i "/^define Device\/emmc-common/,/^endef/ s/KERNEL_SIZE := 6144k/KERNEL_SIZE := 12288k/" $image_file
   sed -i "/^define Device\/jdcloud_re-ss-01/,/^endef/ { /KERNEL_SIZE := 6144k/s//KERNEL_SIZE := 12288k/ }" $image_file

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 VIKINGYFY
 
-# 以 cwd=./wrt/package/ 调用
 PACKAGE_PATH="$(pwd)"
 FEEDS_PATH="$PACKAGE_PATH/../feeds"
 WORKSPACE="${GITHUB_WORKSPACE:-$(dirname "$(dirname "$(realpath "$0")")")}"
@@ -59,7 +58,6 @@ elif [ -f "$TS_FILE" ]; then
 	echo "::warning::luci-app-tailscale 未就位，保留官方 tailscale 的 init/config"
 fi
 
-# files/ 整棵同步，镜像阶段覆盖进 rootfs
 FILES_DST="$PACKAGE_PATH/../files"
 if mkdir -p "$FILES_DST" && cp -Rp "$WORKSPACE/files/." "$FILES_DST/"; then
 	echo " "

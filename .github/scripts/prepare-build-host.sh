@@ -3,7 +3,6 @@
 # Copyright (C) 2026 VIKINGYFY
 
 # 复用 runner 自带的 Go / LLVM，并关掉 host Python 的 PGO，省掉几轮 host 编译
-# 由 WRT-CORE 的 Custom Settings 在 Settings.sh 之后、make defconfig 之前调用（cwd = 源码树根）
 
 set -euo pipefail
 
@@ -48,7 +47,6 @@ printf 'int wrt_bpf_smoke(void) { return 0; }\n' > "$SMOKE/smoke.c"
 "$LLVM_ROOT/bin/llc" -march=bpfel -mcpu=v3 -filetype=obj -o "$SMOKE/smoke.o" < "$SMOKE/smoke.S"
 "$LLVM_ROOT/bin/llvm-strip" --strip-debug "$SMOKE/smoke.o"
 
-# 所有目标的 BPF 工具链统一用 runner 的 LLVM
 sed -i '/^CONFIG_BPF_TOOLCHAIN_/d; /^# CONFIG_BPF_TOOLCHAIN_.* is not set$/d' .config
 printf 'CONFIG_BPF_TOOLCHAIN_HOST=y\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="%s"\n' "$LLVM_ROOT" >> .config
 
