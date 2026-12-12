@@ -20,9 +20,8 @@ echo "===== 1) 核心插件必须存在 ====="
 REQUIRED="
 CONFIG_PACKAGE_dae
 CONFIG_PACKAGE_honk
-CONFIG_PACKAGE_kixdns
-CONFIG_PACKAGE_kixdns-stats
-CONFIG_PACKAGE_luci-app-kixdns
+CONFIG_PACKAGE_smartdns
+CONFIG_PACKAGE_luci-app-smartdns
 CONFIG_PACKAGE_luci-app-daeuniverse
 CONFIG_DAEU_WITH_DAE
 CONFIG_DAEU_WITH_HONK
