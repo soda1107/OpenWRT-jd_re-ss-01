@@ -100,11 +100,8 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo -E apt -yqq purge firefox
+          # free-disk-space@v2 的 remove_packages 已含 firefox 并自跑 purge，此处不重复
           sudo -E apt -yqq update
-          sudo -E apt -yqq full-upgrade
-          sudo -E apt -yqq autoremove --purge
-          sudo -E apt -yqq autoclean
           sudo -E apt -yqq clean
           sudo -E apt -yqq install dos2unix libfuse-dev sparse qemu-user-static
           sudo bash -c 'set -o pipefail; curl -fsSL --retry 3 --retry-delay 5 https://build-scripts.immortalwrt.org/init_build_environment.sh | bash'
@@ -114,6 +111,8 @@ jobs:
           for tool in clang lld ccache upx upx-ucl padjffs2 po2lmo gh; do
             command -v "$tool" >/dev/null || { echo "::error::init 环境缺少 $tool"; exit 1; }
           done
+          echo "=== 清盘后可用空间 ==="
+          df -h /
           if command -v go >/dev/null 2>&1; then
             echo "GO_INSTALLED=true" >> "$GITHUB_ENV"
           fi
@@ -228,6 +227,19 @@ jobs:
           echo "工具链缓存 key: toolchain-${WRT_ARCH}-${WRT_TARGET}-${WRT_BRANCH}-$FP"
           echo "WRT_TC_FP=$FP" >> "$GITHUB_ENV"
 
+      - name: Compute dl Fingerprint
+        if: env.WRT_TEST != 'true'
+        # 只跟随包清单与配置；注释/重构 Packages.sh 不再触发 dl 重传
+        run: |
+          FP=$({
+            grep -hE '^[[:space:]]*UPDATE_PACKAGE[[:space:]]' "$GITHUB_WORKSPACE/Scripts/Packages.sh" |
+              sed 's/[[:space:]]*#.*$//'
+            cat "$GITHUB_WORKSPACE"/Config/*.txt
+          } | sha256sum | cut -c1-16)
+          [ -n "$FP" ] || { echo "::error::dl 指纹为空"; exit 1; }
+          echo "dl 指纹 $FP（UPDATE_PACKAGE 清单 + Config/*.txt）"
+          echo "DL_FP=$FP" >> "$GITHUB_ENV"
+
       - name: Cache Wrt Build - 下载缓存（dl，与 commit 无关）
         id: cache-dl
         if: env.WRT_TEST != 'true'
@@ -235,7 +247,7 @@ jobs:
         with:
           path: |
             wrt/dl/
-          key: dl-${{ env.WRT_ARCH }}-${{ hashFiles('Config/*.txt', 'Scripts/Packages.sh') }}
+          key: dl-${{ env.WRT_ARCH }}-${{ env.DL_FP }}
           restore-keys: |
             dl-${{ env.WRT_ARCH }}-
 
