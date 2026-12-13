@@ -30,12 +30,12 @@ export WRT_TARGET=$(grep -m 1 -oP '^CONFIG_TARGET_\K[\w]+(?=\=y)' $GITHUB_WORKSP
 
 . $GITHUB_WORKSPACE/Scripts/function.sh
 
-if [ ! -d $WRT_DIR ]; then
-  git clone --depth=1 --single-branch --branch $WRT_BRANCH $WRT_REPO $WRT_DIR
-  cd $WRT_DIR
+if [ ! -d "$WRT_DIR" ]; then
+  git clone --depth=1 --single-branch --branch "$WRT_BRANCH" "$WRT_REPO" "$WRT_DIR"
+  cd "$WRT_DIR"
 else
-  cd $WRT_DIR
-  git remote set-url origin $WRT_REPO
+  cd "$WRT_DIR"
+  git remote set-url origin "$WRT_REPO"
   rm -rf feeds/*
   git clean -f
   git reset --hard
@@ -54,4 +54,3 @@ $GITHUB_WORKSPACE/Scripts/Settings.sh
 
 make defconfig
 bash $GITHUB_WORKSPACE/Scripts/AssertConfig.sh
-

@@ -4,13 +4,8 @@
 START=95
 
 enable() {
-	case " $(cat "$1/cgroup.controllers" 2>/dev/null) " in
-	*" memory "*) ;;
-	*) return 1 ;;
-	esac
-	case " $(cat "$1/cgroup.subtree_control" 2>/dev/null) " in
-	*" memory "*) return 0 ;;
-	esac
+	grep -qw memory "$1/cgroup.controllers" 2>/dev/null || return 1
+	grep -qw memory "$1/cgroup.subtree_control" 2>/dev/null && return 0
 	echo +memory >"$1/cgroup.subtree_control" 2>/dev/null
 }
 

@@ -61,7 +61,6 @@ else
 	bad "找不到内核 fragment $KFRAG —— cat_kernel_config 没有生效"
 fi
 
-# 仓库 files/ 里的 overlay 脚本必须存在且可执行，否则固件里会被跳过
 for f in \
 	files/etc/hotplug.d/iface/99-honk-lan-route \
 	files/etc/init.d/daeuniverse-cgroup \

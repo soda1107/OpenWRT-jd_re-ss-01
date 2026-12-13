@@ -36,7 +36,8 @@ UPDATE_PACKAGE() {
 
 	for NAME in "${PKG_LIST[@]}"; do
 		echo "Search directory: $NAME"
-		local FOUND_DIRS=$(find ../feeds/luci/ ../feeds/packages/ -maxdepth 3 -type d -iname "*$NAME*" 2>/dev/null || true)
+		local FOUND_DIRS
+		FOUND_DIRS=$(find ../feeds/luci/ ../feeds/packages/ -maxdepth 3 -type d -iname "*$NAME*" 2>/dev/null || true)
 
 		if [ -n "$FOUND_DIRS" ]; then
 			while read -r DIR; do
@@ -130,14 +131,10 @@ bash "$WORKSPACE/Scripts/Cores.sh" patch-init "$DAEU_INIT" || exit 1
 
 rm -rf ../feeds/luci/applications/luci-app-{passwall*,mosdns,dockerman,bypass*}
 rm -f ./feeds/luci/luci-app-{passwall*,mosdns,dockerman,bypass*}
-rm -rf ../feeds/packages/net/v2ray-geodata
-rm -rf ./feeds/packages/net/v2ray-geodata
-rm -rf ./feeds/packages/v2ray-geodata
-rm -rf ./v2ray-geodata
+rm -rf ../feeds/packages/net/v2ray-geodata ./feeds/packages/net/v2ray-geodata \
+	./feeds/packages/v2ray-geodata ./v2ray-geodata
 # feeds 的 dae 与 kdae 同名，谁生效看扫描顺序
-rm -rf ../feeds/packages/net/dae
-rm -rf ./feeds/packages/net/dae
-rm -f ./feeds/packages/dae
+rm -rf ../feeds/packages/net/dae ./feeds/packages/net/dae ./feeds/packages/dae
 cp -r "$WORKSPACE/package/v2ray-geodata" ./
 
 if [ -d ./luci-app-daeuniverse ]; then

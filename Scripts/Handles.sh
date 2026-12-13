@@ -6,6 +6,13 @@ PACKAGE_PATH="$(pwd)"
 FEEDS_PATH="$PACKAGE_PATH/../feeds"
 WORKSPACE="${GITHUB_WORKSPACE:-$(dirname "$(dirname "$(realpath "$0")")")}"
 
+sha256_of() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | cut -d' ' -f1
+	else
+		shasum -a 256 "$1" | cut -d' ' -f1
+	fi
+}
 
 FIX() {
 	local NAME=$1
@@ -37,7 +44,7 @@ FIX "mini-diskmanager" "$PACKAGE_PATH/luci-app-mini-diskmanager" sed -i "s/servi
 
 TS_FILE="$(find "$FEEDS_PATH/packages" -maxdepth 3 -type f -wholename '*/tailscale/Makefile' -print -quit 2>/dev/null)"
 TS_DIR="$PACKAGE_PATH/luci-app-tailscale"
-# 官方包的 init/config 与 luci-app-tailscale 同名同路径，必须删掉这些安装行
+# 官方 tailscale 与 luci-app-tailscale 装同一批 init/config，删掉官方那几行
 if [ -f "$TS_FILE" ] && [ -d "$TS_DIR" ]; then
 	echo " "
 	[ -n "$(find "$TS_DIR" -path '*/init.d/tailscale' -print -quit 2>/dev/null)" ] &&
@@ -58,8 +65,7 @@ elif [ -f "$TS_FILE" ]; then
 	echo "::warning::luci-app-tailscale 未就位，保留官方 tailscale 的 init/config"
 fi
 
-# atomdns 源包取自 Release：跟最新 tag，并把该版本源包的哈希钉进 Makefile
-# （上游哈希表留空会退化成 skip = 不校验；想临时固定版本 export ATOMDNS_TAG_OVERRIDE=v1.0.1）
+# 跟最新 Release 并把源包哈希钉进 Makefile（想固定版本：export ATOMDNS_TAG_OVERRIDE=v1.0.1）
 ATOMDNS_REPO="LianXia233/atomdns-openwrt"
 ATOMDNS_ARCH="aarch64_cortex-a53"
 ATOMDNS_FALLBACK_VERSION="1.0.1"
@@ -99,7 +105,6 @@ if [ -f "$ATOMDNS_MK" ]; then
 		"$ATOMDNS_MK"
 	if grep -qx "PKG_HASH.$ATOMDNS_ARCH:=$ATOMDNS_SHA256" "$ATOMDNS_MK"; then
 		echo "atomdns has been pinned!（$ATOMDNS_VERSION / $ATOMDNS_ARCH / $ATOMDNS_SHA256）"
-		# 版本随构建浮动，写进 packages.lock 才能事后对上号
 		[ -f "$WORKSPACE/packages.lock" ] &&
 			echo "atomdns-release $ATOMDNS_REPO $ATOMDNS_TAG $ATOMDNS_SHA256" >>"$WORKSPACE/packages.lock"
 	else
@@ -123,11 +128,7 @@ MINIUPNPD_BAD_020_SHA="4e0f8ddf58cb130044a5f3b92bdf3a8859f8c15e0edbcbcb2b8df42f9
 if [ -f "$MINIUPNPD_MK" ] && [ -f "$MINIUPNPD_DIR/patches/020-descr-filter-fix.patch" ]; then
 	echo " "
 	MUPNP_VER="$(sed -n 's/^PKG_VERSION:=//p' "$MINIUPNPD_MK" | head -n 1 | tr -d '\r[:space:]')"
-	if command -v sha256sum >/dev/null 2>&1; then
-		MUPNP_SHA="$(sha256sum "$MINIUPNPD_DIR/patches/020-descr-filter-fix.patch" | cut -d' ' -f1)"
-	else
-		MUPNP_SHA="$(shasum -a 256 "$MINIUPNPD_DIR/patches/020-descr-filter-fix.patch" | cut -d' ' -f1)"
-	fi
+	MUPNP_SHA="$(sha256_of "$MINIUPNPD_DIR/patches/020-descr-filter-fix.patch")"
 	if [ "$MUPNP_SHA" = "$MINIUPNPD_BAD_020_SHA" ] && [ -n "$MUPNP_VER" ] &&
 		[ "$(printf '%s\n' "2.3.11" "$MUPNP_VER" | sort -V | head -n 1)" = "2.3.11" ]; then
 		rm -rf "$MINIUPNPD_DIR/patches"

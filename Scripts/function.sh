@@ -66,32 +66,33 @@ EOF
 }
 
 function remove_wifi() {
-  local target=$1
+  local target=$1 f
   local wifi_pkg_pattern='wpad-[^ ]*|hostapd-[^ ]*|kmod-ath|kmod-ath10k|kmod-ath10k-[^ ]*|kmod-ath11k|kmod-ath11k-[^ ]*|kmod-mac80211|kmod-cfg80211|ath10k-firmware-[^ ]*|ath11k-firmware-[^ ]*|ipq-wifi-[^ ]*'
-  sed -i -E ":again; s/(^|[[:space:]])-?(${wifi_pkg_pattern})([[:space:]]|$)/ /g; t again; s/[[:space:]]+$//" ./target/linux/qualcommax/Makefile
-  sed -i -E ":again; s/(^|[[:space:]])-?(${wifi_pkg_pattern})([[:space:]]|$)/ /g; t again; s/[[:space:]]+$//" ./target/linux/qualcommax/${target}/target.mk
-  sed -i -E ":again; s/(^|[[:space:]])-?(${wifi_pkg_pattern})([[:space:]]|$)/ /g; t again; s/[[:space:]]+$//" ./target/linux/qualcommax/image/${target}.mk
-  rm -rf package/network/services/hostapd
-  rm -rf package/firmware/ipq-wifi
+  for f in ./target/linux/qualcommax/Makefile \
+    ./target/linux/qualcommax/${target}/target.mk \
+    ./target/linux/qualcommax/image/${target}.mk; do
+    sed -i -E ":again; s/(^|[[:space:]])-?(${wifi_pkg_pattern})([[:space:]]|$)/ /g; t again; s/[[:space:]]+$//" "$f"
+  done
+  rm -rf package/network/services/hostapd package/firmware/ipq-wifi
 }
 
 function set_kernel_size() {
-  image_file='./target/linux/qualcommax/image/ipq60xx.mk'
-  sed -i "/^define Device\/emmc-common/,/^endef/ s/KERNEL_SIZE := 6144k/KERNEL_SIZE := 12288k/" $image_file
-  sed -i "/^define Device\/jdcloud_re-ss-01/,/^endef/ { /KERNEL_SIZE := 6144k/s//KERNEL_SIZE := 12288k/ }" $image_file
+  sed -i -E '/^define Device\/(emmc-common|jdcloud_re-ss-01)/,/^endef/ s/KERNEL_SIZE := 6144k/KERNEL_SIZE := 12288k/' \
+    ./target/linux/qualcommax/image/ipq60xx.mk
 }
+
 function generate_config() {
   config_file=".config"
-  cat $GITHUB_WORKSPACE/Config/${WRT_CONFIG}.txt > $config_file
-  cat $GITHUB_WORKSPACE/Config/GENERAL.txt >> $config_file
+  cat "$GITHUB_WORKSPACE/Config/${WRT_CONFIG}.txt" > "$config_file"
+  cat "$GITHUB_WORKSPACE/Config/GENERAL.txt" >> "$config_file"
 
-  local target=$(echo $WRT_ARCH | cut -d'_' -f2)
+  local target="${WRT_ARCH#*_}"
 
   if [[ "$WRT_CONFIG" == *"NOWIFI"* ]]; then
-    remove_wifi $target
+    remove_wifi "$target"
   fi
 
-  cat_ebpf_config $config_file
+  cat_ebpf_config "$config_file"
   set_kernel_size
   cat_kernel_config "target/linux/qualcommax/${target}/config-default"
 }

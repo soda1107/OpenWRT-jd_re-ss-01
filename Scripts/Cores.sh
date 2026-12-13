@@ -3,7 +3,7 @@
 
 set -uo pipefail
 
-# 工具链版本固定：与 honk 仓库 .github/ci/pins.env 对齐，升级时两处一起改
+# 与 honk 仓库 .github/ci/pins.env 对齐，升级时两处一起改
 BPF_LINKER_VERSION="0.11.0"
 BPF_LINKER_SHA256="10f62ba9ab7e544d538370552660efcb4f1a19153d5752bbf0f6b51f3bada450"
 ZIG_VERSION="0.17.1"
@@ -12,9 +12,14 @@ RUST_CHANNEL="1.100.0"
 EBPF_CHANNEL="nightly-2026-10-20"
 CARGO_ZIGBUILD_VERSION="0.24.1"
 
-# daeuniverse init DNS 补丁：掏空 hijack/restore_resolv_conf。
-# mv 原子替换丢执行位（0755->0644），luci.mk cp -pR 原样保留会让 S96 起不来；
-# 故 mv 前还原权限、mv 后复查结构与执行位。
+CURL_OPTS=(-fsSL --retry 3 --retry-delay 5 --connect-timeout 15 --max-time 300)
+
+# 读 Makefile 里的 XXX:= 字段
+mkfield() {
+	sed -n "s/^[[:space:]]*$1:=//p" "$2" | head -n 1 | tr -d '\r[:space:]'
+}
+
+# 掏空 hijack/restore_resolv_conf；mv 会丢执行位，故前后都要管权限
 DAEU_MARK='不接管 /tmp/resolv.conf'
 
 daeu_file_mode() {
@@ -71,8 +76,7 @@ daeu_init_patch_ok() {
 	daeu_init_structure_ok "$init" || return 1
 	n="$(grep -c "$DAEU_MARK" "$init" 2>/dev/null || true)"
 	[ "${n:-0}" -eq 2 ] || return 1
-	command -v sh >/dev/null 2>&1 && { sh -n "$init" 2>/dev/null || return 1; }
-	return 0
+	sh -n "$init" 2>/dev/null
 }
 
 patch_daeu_init() {
@@ -123,7 +127,6 @@ prebuilt)
 REPO_DIR="${2:-.}"
 REPO="QiuSimons/luci-app-daeuniverse"
 ARCH_LABEL="aarch64_generic"
-CURL_OPTS=(-fsSL --retry 3 --retry-delay 5 --connect-timeout 15 --max-time 300)
 
 sha256_of() {
 	if command -v sha256sum >/dev/null 2>&1; then
@@ -131,10 +134,6 @@ sha256_of() {
 	else
 		shasum -a 256 "$1" | cut -d' ' -f1
 	fi
-}
-
-pkg_version() {
-	sed -n 's/^PKG_VERSION:=//p' "$1" | head -n 1 | tr -d '\r[:space:]'
 }
 
 elf_ok() {
@@ -173,12 +172,12 @@ asset_url() {
 		grep -- "_$ARCH_LABEL-" | head -n 1 | sed "s|^|https://github.com/$REPO/|"
 }
 
-HONK_FULL="$(sed -n 's/^HONK_SRC_VERSION:=//p' "$REPO_DIR/honk/Makefile" | head -n 1 | tr -d '\r[:space:]')"
-DAE_FULL="$(sed -n 's/^DAE_SRC_VERSION:=//p' "$REPO_DIR/dae/Makefile" | head -n 1 | tr -d '\r[:space:]')"
-HONK_VER="$(pkg_version "$REPO_DIR/honk/Makefile")"
-DAE_VER="$(pkg_version "$REPO_DIR/dae/Makefile")"
-LUCI_VER="$(pkg_version "$REPO_DIR/luci-app-daeuniverse/Makefile")"
-LUCI_REL="$(sed -n 's/^PKG_RELEASE:=//p' "$REPO_DIR/luci-app-daeuniverse/Makefile" | head -n 1 | tr -d '\r[:space:]')"
+HONK_FULL="$(mkfield HONK_SRC_VERSION "$REPO_DIR/honk/Makefile")"
+DAE_FULL="$(mkfield DAE_SRC_VERSION "$REPO_DIR/dae/Makefile")"
+HONK_VER="$(mkfield PKG_VERSION "$REPO_DIR/honk/Makefile")"
+DAE_VER="$(mkfield PKG_VERSION "$REPO_DIR/dae/Makefile")"
+LUCI_VER="$(mkfield PKG_VERSION "$REPO_DIR/luci-app-daeuniverse/Makefile")"
+LUCI_REL="$(mkfield PKG_RELEASE "$REPO_DIR/luci-app-daeuniverse/Makefile")"
 
 if [ -z "$HONK_VER" ] || [ -z "$DAE_VER" ] || [ -z "$LUCI_VER" ]; then
 	echo "::warning::无法从 $REPO_DIR 读取版本号，跳过预编译"
@@ -219,27 +218,23 @@ qemu_check() {
 	return 0
 }
 
-# 落盘再 grep，避免 SIGPIPE。
-verify_honk() {
-	local p="$1" strs rc=0
+# 落盘再 grep，避免 SIGPIPE
+verify_core() {
+	local name="$1" p="$2" strs rc=0 want
 	strs="$(mktemp)"
 	strings -a "$p" >"$strs" 2>/dev/null || true
-	grep -q 'aarch64-unknown-linux-musl' "$strs" || { echo "::warning::honk 目标三元组不是 aarch64 musl"; rc=1; }
-	grep -q 'x86_64-unknown-linux-musl' "$strs" && { echo "::warning::honk 里出现 x86_64 三元组"; rc=1; }
-	[ -n "$HONK_REV" ] && ! grep -q "$HONK_REV" "$strs" && { echo "::warning::honk 不含 commit $HONK_REV"; rc=1; }
+	if [ "$name" = "honk" ]; then
+		want="$HONK_HASH"
+		grep -q 'aarch64-unknown-linux-musl' "$strs" || { echo "::warning::honk 目标三元组不是 aarch64 musl"; rc=1; }
+		grep -q 'x86_64-unknown-linux-musl' "$strs" && { echo "::warning::honk 里出现 x86_64 三元组"; rc=1; }
+		[ -n "$HONK_REV" ] && ! grep -q "$HONK_REV" "$strs" && { echo "::warning::honk 不含 commit $HONK_REV"; rc=1; }
+	else
+		want="$DAE_HASH"
+		grep -q "$DAE_HASH" "$strs" || { echo "::warning::dae 不含 commit $DAE_HASH"; rc=1; }
+	fi
 	rm -f "$strs"
 	[ "$rc" -eq 0 ] || return 1
-	qemu_check "$p" "$HONK_HASH"
-}
-
-verify_dae() {
-	local p="$1" strs rc=0
-	strs="$(mktemp)"
-	strings -a "$p" >"$strs" 2>/dev/null || true
-	grep -q "$DAE_HASH" "$strs" || { echo "::warning::dae 不含 commit $DAE_HASH"; rc=1; }
-	rm -f "$strs"
-	[ "$rc" -eq 0 ] || return 1
-	qemu_check "$p" "$DAE_HASH"
+	qemu_check "$p" "$want"
 }
 
 fetch_one() {
@@ -259,7 +254,7 @@ fetch_one() {
 			continue
 		fi
 		rm -f "$tmp"
-		if ! "verify_$name" "$out"; then
+		if ! verify_core "$name" "$out"; then
 			rm -f "$out"
 			echo "::warning::$name 校验未通过（$tag），回退源码编译"
 			continue
@@ -272,10 +267,6 @@ fetch_one() {
 	done
 	echo "::warning::$name 没有可用的 $ARCH_LABEL 预编译包"
 	return 1
-}
-
-mkfield() {
-	sed -n "s/^[[:space:]]*$1:=//p" "$2" | head -n 1 | tr -d '\r[:space:]'
 }
 
 write_stamp() {
@@ -307,7 +298,7 @@ write_stamp() {
 	echo "$core stamp 已写入：$(basename "$out").stamp"
 }
 
-# 固定的 bpf-linker 必须跟 honk 该 revision 的 pins.env 一致（漂移只告警）
+# bpf-linker 必须跟 honk 该 revision 的 pins.env 一致（漂移只告警）
 check_toolchain_pins() {
 	local url rev path pins up
 	url="$(mkfield HONK_SRC_URL "$REPO_DIR/honk/Makefile")"
@@ -353,8 +344,6 @@ RUSTUP_HOME="/usr/local/rustup"
 export CARGO_HOME RUSTUP_HOME
 export PATH="$CARGO_HOME/bin:$PATH"
 
-CURL_OPTS=(-fsSL --retry 3 --retry-delay 5 --connect-timeout 15 --max-time 300)
-
 echo "[INFO] Installing honk-core toolchain..."
 apt install -y libbpf-dev cmake libclang-dev zstd file binutils
 
@@ -372,7 +361,7 @@ curl "${CURL_OPTS[@]}" -o zig.tar.xz \
 	"https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
 echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
 tar -Jxf zig.tar.xz
-# zig 靠可执行文件位置找 lib/，要整目录安装
+# zig 靠可执行文件位置找 lib/
 ZIG_PREFIX="/opt/zig-${ZIG_VERSION}"
 rm -rf "$ZIG_PREFIX"
 mv "zig-x86_64-linux-${ZIG_VERSION}" "$ZIG_PREFIX"
