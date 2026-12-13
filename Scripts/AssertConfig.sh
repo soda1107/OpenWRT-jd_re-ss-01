@@ -20,10 +20,7 @@ echo "===== 1) 核心插件必须存在 ====="
 REQUIRED="
 CONFIG_PACKAGE_dae
 CONFIG_PACKAGE_honk
-CONFIG_PACKAGE_smartdns
-CONFIG_PACKAGE_luci-app-smartdns
-CONFIG_PACKAGE_smartdns-ui
-CONFIG_PACKAGE_luci-app-smartdns_INCLUDE_WebUI
+CONFIG_PACKAGE_atomdns
 CONFIG_PACKAGE_luci-app-daeuniverse
 CONFIG_DAEU_WITH_DAE
 CONFIG_DAEU_WITH_HONK
@@ -153,6 +150,11 @@ has_sym "CONFIG_BUILD_LOG=y" ||
 	echo "::warning::CONFIG_BUILD_LOG 没生效，失败时不会有包级 compile.txt 日志"
 has_sym "# CONFIG_OPENSSL_ENGINE is not set" ||
 	echo "::warning::CONFIG_OPENSSL_ENGINE 仍被打开，openssh 会走 --with-ssl-engine"
+
+# 已改用 atomdns，smartdns 被 feed 或 profile 重新拉进来时要能看见
+for sym in CONFIG_PACKAGE_smartdns CONFIG_PACKAGE_luci-app-smartdns CONFIG_PACKAGE_smartdns-ui; do
+	has_sym "$sym=y" && echo "::warning::$sym 又被启用了（已改用 atomdns）"
+done
 
 if [[ "${WRT_CONFIG:-}" == *"NOWIFI"* ]]; then
 	for sym in CONFIG_PACKAGE_wpad-openssl CONFIG_PACKAGE_hostapd-common CONFIG_PACKAGE_kmod-ath11k; do

@@ -58,6 +58,24 @@ elif [ -f "$TS_FILE" ]; then
 	echo "::warning::luci-app-tailscale 未就位，保留官方 tailscale 的 init/config"
 fi
 
+# atomdns 的源包是 Release 里的预编译包，上游哈希表留空会退化成 skip，这里固定住
+ATOMDNS_MK="$PACKAGE_PATH/atomdns-openwrt/Makefile"
+ATOMDNS_VERSION="1.0.1"
+ATOMDNS_SHA256="446144577fd1a26884d14318d970fa16e0d85defa2cd72ce237a7ddc5d8e83c4"
+if [ -f "$ATOMDNS_MK" ]; then
+	echo " "
+	sed -i -E \
+		-e "s|^PKG_VERSION\?=.*|PKG_VERSION?=$ATOMDNS_VERSION|" \
+		-e "s|^PKG_HASH\.aarch64_cortex-a53:=.*|PKG_HASH.aarch64_cortex-a53:=$ATOMDNS_SHA256|" \
+		"$ATOMDNS_MK"
+	if grep -qx "PKG_HASH.aarch64_cortex-a53:=$ATOMDNS_SHA256" "$ATOMDNS_MK"; then
+		echo "atomdns has been pinned!（$ATOMDNS_VERSION / aarch64_cortex-a53）"
+	else
+		echo "::error::atomdns 的 PKG_HASH 没被 pin 上 —— 上游改了变量名，源包下载将不做校验"
+		exit 1
+	fi
+fi
+
 FILES_DST="$PACKAGE_PATH/../files"
 if mkdir -p "$FILES_DST" && cp -Rp "$WORKSPACE/files/." "$FILES_DST/"; then
 	echo " "
