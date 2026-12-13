@@ -58,18 +58,50 @@ elif [ -f "$TS_FILE" ]; then
 	echo "::warning::luci-app-tailscale 未就位，保留官方 tailscale 的 init/config"
 fi
 
-# atomdns 的源包是 Release 里的预编译包，上游哈希表留空会退化成 skip，这里固定住
+# atomdns 源包取自 Release：跟最新 tag，并把该版本源包的哈希钉进 Makefile
+# （上游哈希表留空会退化成 skip = 不校验；想临时固定版本 export ATOMDNS_TAG_OVERRIDE=v1.0.1）
+ATOMDNS_REPO="LianXia233/atomdns-openwrt"
+ATOMDNS_ARCH="aarch64_cortex-a53"
+ATOMDNS_FALLBACK_VERSION="1.0.1"
+ATOMDNS_FALLBACK_SHA256="446144577fd1a26884d14318d970fa16e0d85defa2cd72ce237a7ddc5d8e83c4"
 ATOMDNS_MK="$PACKAGE_PATH/atomdns-openwrt/Makefile"
-ATOMDNS_VERSION="1.0.1"
-ATOMDNS_SHA256="446144577fd1a26884d14318d970fa16e0d85defa2cd72ce237a7ddc5d8e83c4"
 if [ -f "$ATOMDNS_MK" ]; then
 	echo " "
+	ATOMDNS_TAG="${ATOMDNS_TAG_OVERRIDE:-}"
+	for attempt in 1 2 3; do
+		[ -n "$ATOMDNS_TAG" ] && break
+		ATOMDNS_TAG="$(curl -fsSL --max-time 20 \
+			"https://api.github.com/repos/$ATOMDNS_REPO/releases/latest" 2>/dev/null |
+			sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+		[ -n "$ATOMDNS_TAG" ] || sleep 3
+	done
+	if [ -n "$ATOMDNS_TAG" ]; then
+		ATOMDNS_VERSION="${ATOMDNS_TAG#v}"
+		ATOMDNS_SHA256="$(curl -fsSL --max-time 30 --retry 3 --retry-delay 5 \
+			"https://github.com/$ATOMDNS_REPO/releases/download/$ATOMDNS_TAG/SOURCE_SHA256SUMS" 2>/dev/null |
+			awk -v want="atomdns-openwrt-$ATOMDNS_VERSION-$ATOMDNS_ARCH.tar.gz" \
+				'$2 == want && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ { print $1; exit }')"
+		[ -n "$ATOMDNS_SHA256" ] ||
+			echo "::warning::$ATOMDNS_TAG 的 SOURCE_SHA256SUMS 里没有 $ATOMDNS_ARCH 的源包"
+	fi
+	if [ -z "${ATOMDNS_VERSION:-}" ] || [ -z "${ATOMDNS_SHA256:-}" ]; then
+		echo "::warning::atomdns 最新版本取不到，退回 $ATOMDNS_FALLBACK_VERSION"
+		ATOMDNS_VERSION="$ATOMDNS_FALLBACK_VERSION"
+		ATOMDNS_SHA256="$ATOMDNS_FALLBACK_SHA256"
+	fi
+	if ! printf '%s' "$ATOMDNS_VERSION" | grep -qE '^[0-9]+(\.[0-9]+)*$'; then
+		echo "::error::atomdns 版本号 '$ATOMDNS_VERSION' 非法（tag 应该形如 v1.0.1）"
+		exit 1
+	fi
 	sed -i -E \
 		-e "s|^PKG_VERSION\?=.*|PKG_VERSION?=$ATOMDNS_VERSION|" \
-		-e "s|^PKG_HASH\.aarch64_cortex-a53:=.*|PKG_HASH.aarch64_cortex-a53:=$ATOMDNS_SHA256|" \
+		-e "s|^PKG_HASH\.$ATOMDNS_ARCH:=.*|PKG_HASH.$ATOMDNS_ARCH:=$ATOMDNS_SHA256|" \
 		"$ATOMDNS_MK"
-	if grep -qx "PKG_HASH.aarch64_cortex-a53:=$ATOMDNS_SHA256" "$ATOMDNS_MK"; then
-		echo "atomdns has been pinned!（$ATOMDNS_VERSION / aarch64_cortex-a53）"
+	if grep -qx "PKG_HASH.$ATOMDNS_ARCH:=$ATOMDNS_SHA256" "$ATOMDNS_MK"; then
+		echo "atomdns has been pinned!（$ATOMDNS_VERSION / $ATOMDNS_ARCH / $ATOMDNS_SHA256）"
+		# 版本随构建浮动，写进 packages.lock 才能事后对上号
+		[ -f "$WORKSPACE/packages.lock" ] &&
+			echo "atomdns-release $ATOMDNS_REPO $ATOMDNS_TAG $ATOMDNS_SHA256" >>"$WORKSPACE/packages.lock"
 	else
 		echo "::error::atomdns 的 PKG_HASH 没被 pin 上 —— 上游改了变量名，源包下载将不做校验"
 		exit 1
