@@ -343,13 +343,16 @@ jobs:
 
       - name: Save ccache
         # 失败也保存，避免重跑从零编译；存失败不影响结论。
-        if: always() && env.WRT_TEST != 'true' && hashFiles('build.log') != ''
+        # 主键只在 Restore 步骤生成一次；取不到时跳过，不用空 key 保存。
+        if: >-
+          always() && env.WRT_TEST != 'true' && hashFiles('build.log') != '' &&
+          steps.cache-ccache.outputs.cache-primary-key != ''
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
             wrt/.ccache/
-          key: ccache-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
       - name: Report Core Source
         if: env.WRT_TEST != 'true'
@@ -395,8 +398,8 @@ jobs:
           DL_HIT: ${{ steps.cache-dl.outputs.cache-hit }}
           TC_HIT: ${{ steps.cache-toolchain.outputs.cache-hit }}
           TG_HIT: ${{ steps.cache-target.outputs.cache-hit }}
-          # 必须与 Save ccache 的 key 完全一致。
-          KEEP_KEY: ccache-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # 与 Restore/Save 共用同一主键；为空时脚本 fail closed，不删 ccache。
+          KEEP_KEY: ${{ steps.cache-ccache.outputs.cache-primary-key }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/prune-stale-caches.sh"
 
       - name: Machine Information

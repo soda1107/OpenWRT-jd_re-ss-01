@@ -30,6 +30,8 @@ jobs:
         run: |
           bash .github/scripts/check-git-metadata.sh --self-test
           bash .github/scripts/check-git-metadata.sh
+      - name: Cache prune offline test
+        run: bash .github/tests/test-prune-caches.sh
 
   download-script-test:
     name: download script regression
