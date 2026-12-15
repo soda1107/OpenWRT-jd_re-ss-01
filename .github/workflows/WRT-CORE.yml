@@ -63,7 +63,6 @@ env:
   WRT_BRANCH: ${{inputs.WRT_BRANCH}}
   WRT_PACKAGE: ${{inputs.WRT_PACKAGE}}
   WRT_TEST: ${{inputs.WRT_TEST}}
-  WRT_DIR: 'wrt'
   CI_NAME: ${{inputs.CI_NAME}}
   WRT_ARCH: ${{inputs.WRT_ARCH}}
 
@@ -103,7 +102,7 @@ jobs:
           # free-disk-space@v2 的 remove_packages 已含 firefox 并自跑 purge，此处不重复
           sudo -E apt -yqq update
           sudo -E apt -yqq clean
-          sudo -E apt -yqq install dos2unix libfuse-dev sparse qemu-user-static
+          sudo -E apt -yqq install libfuse-dev sparse qemu-user-static
           sudo bash -c 'set -o pipefail; curl -fsSL --retry 3 --retry-delay 5 https://build-scripts.immortalwrt.org/init_build_environment.sh | bash'
           sudo -E systemctl daemon-reload
           sudo -E timedatectl set-timezone "Asia/Shanghai"
@@ -158,7 +157,6 @@ jobs:
             echo "WRT_ARCH=$WRT_ARCH" >> $GITHUB_ENV
           }
           [ -n "${WRT_ARCH:-}" ] || { echo "::error::WRT_ARCH 为空，无法定位设备"; exit 1; }
-          echo "$WRT_REPO/$WRT_BRANCH" > "$GITHUB_WORKSPACE/repo_flag"
       - name: Clone Code
         run: |
           rm -rf ./wrt
@@ -179,10 +177,6 @@ jobs:
           fi
 
           cd ./wrt/ && echo "WRT_HASH=$(git log -1 --pretty=format:'%h')" >> $GITHUB_ENV
-
-      - name: Check Scripts
-        run: |
-          find ./ -maxdepth 3 -type f -iregex ".*\(txt\|sh\)$" -exec dos2unix {} \; -exec chmod +x {} \;
 
       - name: Update Feeds
         run: |

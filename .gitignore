@@ -6,7 +6,6 @@
 /Config/PRIVATE.txt
 /Scripts/PRIVATE.sh
 /packages.lock
-/repo_flag
 /build.log
 /.ccache
 

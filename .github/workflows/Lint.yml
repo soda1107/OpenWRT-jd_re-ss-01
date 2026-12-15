@@ -26,6 +26,10 @@ jobs:
           # files/ 下的脚本按 shebang 过滤，新加文件自动覆盖
           find files -type f -exec sh -c 'head -n1 "$1" | grep -qE "^#!.*(sh|bash)" && printf "%s\0" "$1"' _ {} \; |
             xargs -0 -r shellcheck -S error
+      - name: Git metadata check
+        run: |
+          bash .github/scripts/check-git-metadata.sh --self-test
+          bash .github/scripts/check-git-metadata.sh
 
   download-script-test:
     name: download script regression
