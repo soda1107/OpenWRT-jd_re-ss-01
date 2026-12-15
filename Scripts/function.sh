@@ -116,18 +116,16 @@ function resolve_device_params() {
   export WRT_ARCH WRT_TARGET
 }
 
-# 公共配置链：hook 参数由调用方显式传入；每步失败立即返回，&& 非末项也不吞错。
+# 公共配置链：generate → cat → Settings(PRIVATE/PACKAGE) → 可选 host hook → defconfig → assert。
+# 参数：hook 路径（本地传空）、mode（ci/local）、defconfig 并行数（本地传空）。
 function prepare_config() {
-  local hook="${1:-}"
-  local mode="${2:-local}"
+  local hook="${1:-}" mode="${2:-local}" jobs="${3:-}" settings="${4:-}"
+  [ -n "$settings" ] || settings="$GITHUB_WORKSPACE/Scripts/Settings.sh"
   resolve_device_params "$mode" || return 1
   generate_config || return 1
+  [ "${SHOW_CONFIG:-0}" != 1 ] || cat .config || return 1
+  bash "$settings" || return 1
   [ -z "$hook" ] || { bash "$hook" || return 1; }
-  return 0
-}
-
-function finish_config() {
-  local jobs="${1:-}"
   if [ -n "$jobs" ]; then
     make defconfig "-j$jobs" || return 1
   else

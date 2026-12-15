@@ -32,6 +32,8 @@ jobs:
           bash .github/scripts/check-git-metadata.sh
       - name: Cache prune offline test
         run: bash .github/tests/test-prune-caches.sh
+      - name: Config entry offline test
+        run: bash .github/tests/test-config-entry.sh
 
   download-script-test:
     name: download script regression

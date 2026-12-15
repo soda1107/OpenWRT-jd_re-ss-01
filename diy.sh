@@ -45,6 +45,4 @@ $GITHUB_WORKSPACE/Scripts/Packages.sh
 $GITHUB_WORKSPACE/Scripts/Handles.sh
 cd ..
 
-prepare_config &&
-  $GITHUB_WORKSPACE/Scripts/Settings.sh &&
-  finish_config
+prepare_config '' local

@@ -192,10 +192,8 @@ jobs:
           . $GITHUB_WORKSPACE/Scripts/function.sh
           cd ./wrt/
 
-          prepare_config "$GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh" ci || exit 1
-          cat .config
-          $GITHUB_WORKSPACE/Scripts/Settings.sh || exit 1
-          finish_config "$(nproc)" || exit 1
+          SHOW_CONFIG=1 prepare_config \
+            "$GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh" ci "$(nproc)" || exit 1
 
       - name: Compute Toolchain Fingerprint
         if: env.WRT_TEST != 'true'
