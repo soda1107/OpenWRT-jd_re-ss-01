@@ -65,21 +65,6 @@ elif [ -f "$TS_FILE" ]; then
 	echo "::warning::luci-app-tailscale 未就位，保留官方 tailscale 的 init/config"
 fi
 
-# atomdns 只跟最新 Release，不锁版本也不校验哈希
-ATOMDNS_MK="$PACKAGE_PATH/atomdns-openwrt/Makefile"
-ATOMDNS_TAG=""
-if [ -f "$ATOMDNS_MK" ]; then
-	ATOMDNS_TAG="$(curl -fsSL --max-time 20 \
-		"https://api.github.com/repos/LianXia233/atomdns-openwrt/releases/latest" 2>/dev/null |
-		sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
-	if [ -n "$ATOMDNS_TAG" ]; then
-		sed -i -E "s|^PKG_VERSION\?=.*|PKG_VERSION?=${ATOMDNS_TAG#v}|" "$ATOMDNS_MK"
-		echo "atomdns: ${ATOMDNS_TAG#v}（最新 Release）"
-	else
-		echo "::warning::取不到 atomdns 最新 tag，沿用上游 Makefile 默认版本"
-	fi
-fi
-
 FILES_DST="$PACKAGE_PATH/../files"
 if mkdir -p "$FILES_DST" && cp -Rp "$WORKSPACE/files/." "$FILES_DST/"; then
 	echo " "

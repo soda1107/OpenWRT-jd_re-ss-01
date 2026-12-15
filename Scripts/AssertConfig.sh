@@ -16,7 +16,6 @@ bad() { echo "::error::$1"; fail=$((fail + 1)); }
 REQUIRED="
 CONFIG_PACKAGE_dae
 CONFIG_PACKAGE_honk
-CONFIG_PACKAGE_atomdns
 CONFIG_PACKAGE_luci-app-daeuniverse
 CONFIG_PACKAGE_luci-theme-$THEME
 CONFIG_PACKAGE_luci-theme-footstrap
