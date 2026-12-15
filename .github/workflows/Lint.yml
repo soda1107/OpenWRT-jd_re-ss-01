@@ -22,10 +22,19 @@ jobs:
           sudo -E apt-get update -qq
           sudo -E apt-get install -y -qq shellcheck
           shellcheck --version
-          shellcheck -S error -x -s bash diy.sh Scripts/*.sh .github/scripts/*.sh
+          shellcheck -S error -x -s bash diy.sh Scripts/*.sh .github/scripts/*.sh .github/tests/*.sh
           # files/ 下的脚本按 shebang 过滤，新加文件自动覆盖
           find files -type f -exec sh -c 'head -n1 "$1" | grep -qE "^#!.*(sh|bash)" && printf "%s\0" "$1"' _ {} \; |
             xargs -0 -r shellcheck -S error
+
+  download-script-test:
+    name: download script regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Offline regression test
+        run: bash .github/tests/test-download-packages.sh
 
   actionlint:
     name: actionlint
