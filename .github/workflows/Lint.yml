@@ -34,6 +34,8 @@ jobs:
         run: bash .github/tests/test-prune-caches.sh
       - name: Config entry offline test
         run: bash .github/tests/test-config-entry.sh
+      - name: Package replace offline test
+        run: bash .github/tests/test-packages-replace.sh
 
   download-script-test:
     name: download script regression

@@ -14,6 +14,18 @@ REQUIRED_PKGS="argon luci-app-daeuniverse"
 CLONE_FAILED=0
 CLONE_WARNED=0
 CLONE_OK=0
+REPLACED_FEEDS=""
+
+# 记录成功的替代包，清理阶段只处理确实替换成功的目标。
+mark_replaced() {
+	local name="$1"
+	[ -n "$name" ] && REPLACED_FEEDS="$REPLACED_FEEDS $name "
+}
+
+is_replaced() {
+	local name="$1"
+	case "$REPLACED_FEEDS" in *" $name "*) return 0 ;; *) return 1 ;; esac
+}
 
 is_required() {
 	case " $REQUIRED_PKGS " in
@@ -31,6 +43,8 @@ UPDATE_PACKAGE() {
 	local PKG_SPECIAL=${4:-}
 	local PKG_LIST=("$PKG_NAME" ${5:-})
 	local REPO_NAME=${PKG_REPO#*/}
+	local -a pending_dirs=()
+	local DIR
 
 	echo " "
 
@@ -41,9 +55,16 @@ UPDATE_PACKAGE() {
 
 		if [ -n "$FOUND_DIRS" ]; then
 			while read -r DIR; do
-				[ -n "$DIR" ] || continue
-				rm -rf "$DIR"
-				echo "Delete directory: $DIR"
+				base="${DIR##*/}"
+				# 只接受精确 basename 或已知的 luci-app-/luci-theme- 前缀，避免 passwall 误删 passwall2。
+				case "$base" in
+				"$NAME"|"luci-app-$NAME"|"luci-theme-$NAME")
+					pending_dirs+=("$DIR")
+					;;
+				*)
+					echo "Keep directory (not an exact match): $DIR"
+					;;
+				esac
 			done <<<"$FOUND_DIRS"
 		else
 			echo "Not found directory: $NAME"
@@ -72,15 +93,47 @@ UPDATE_PACKAGE() {
 		return 1
 	fi
 
-	CLONE_OK=$((CLONE_OK + 1))
-	echo "$PKG_NAME $PKG_REPO $PKG_BRANCH $(git -C "$REPO_NAME" rev-parse --short HEAD 2>/dev/null || echo unknown)" >>"$LOCK_FILE"
-
+	local PKG_COMMIT
+	PKG_COMMIT="$(git -C "$REPO_NAME" rev-parse --short HEAD 2>/dev/null || true)"
+	[ -n "$PKG_COMMIT" ] || PKG_COMMIT="unknown"
 	if [[ "$PKG_SPECIAL" == "pkg" ]]; then
-		find ./$REPO_NAME/*/ -maxdepth 3 -type d -iname "*$PKG_NAME*" -prune -exec cp -rf {} ./ \; || true
-		rm -rf ./$REPO_NAME/
+		local extracted
+		extracted="$(find "./$REPO_NAME" -mindepth 1 -maxdepth 3 -type d -name "$PKG_NAME" -print -quit 2>/dev/null || true)"
+		if [ -z "$extracted" ] || [ ! -f "$extracted/Makefile" ]; then
+			echo "::error::$PKG_NAME pkg 提取失败：未找到 $PKG_NAME/Makefile"
+			echo "$PKG_NAME $PKG_REPO $PKG_BRANCH EXTRACT-FAILED" >>"$LOCK_FILE"
+			rm -rf "./$REPO_NAME"
+			if is_required "$PKG_NAME"; then
+				CLONE_FAILED=$((CLONE_FAILED + 1))
+			else
+				CLONE_WARNED=$((CLONE_WARNED + 1))
+			fi
+			return 1
+		fi
+		cp -rf "$extracted" "./" || {
+			echo "::error::$PKG_NAME pkg 复制失败"
+			echo "$PKG_NAME $PKG_REPO $PKG_BRANCH EXTRACT-FAILED" >>"$LOCK_FILE"
+			rm -rf "./$REPO_NAME"
+			if is_required "$PKG_NAME"; then
+				CLONE_FAILED=$((CLONE_FAILED + 1))
+			else
+				CLONE_WARNED=$((CLONE_WARNED + 1))
+			fi
+			return 1
+		}
+		rm -rf "./$REPO_NAME"
 	elif [[ "$PKG_SPECIAL" == "name" ]]; then
 		mv -f "$REPO_NAME" "$PKG_NAME"
 	fi
+
+	CLONE_OK=$((CLONE_OK + 1))
+	echo "$PKG_NAME $PKG_REPO $PKG_BRANCH $PKG_COMMIT" >>"$LOCK_FILE"
+	for DIR in ${pending_dirs[@]+"${pending_dirs[@]}"}; do
+		[ -d "$DIR" ] || continue
+		rm -rf "$DIR"
+		echo "Delete directory: $DIR"
+	done
+	mark_replaced "$PKG_NAME"
 }
 
 # 第4参数 pkg=提取单包 / name=重命名；第5参数=顺带删同名 feeds 包
@@ -104,6 +157,7 @@ UPDATE_PACKAGE "nikki" "nikkinikki-org/OpenWrt-nikki" "main"
 UPDATE_PACKAGE "openclash" "vernesong/OpenClash" "dev" "pkg"
 UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "main" "pkg"
 UPDATE_PACKAGE "passwall2" "Openwrt-Passwall/openwrt-passwall2" "main" "pkg"
+# passwall 与 passwall2 名称相近，只删除各自精确命中的 feeds 目录；任何克隆/提取失败都保留原目录。
 
 UPDATE_PACKAGE "luci-app-tailscale" "asvow/luci-app-tailscale" "main"
 
@@ -128,8 +182,19 @@ UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
 DAEU_INIT=./luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse
 bash "$WORKSPACE/Scripts/Cores.sh" patch-init "$DAEU_INIT" || exit 1
 
-rm -rf ../feeds/luci/applications/luci-app-{passwall*,mosdns,dockerman,bypass*}
-rm -f ./feeds/luci/luci-app-{passwall*,mosdns,dockerman,bypass*}
+if is_replaced passwall; then
+	rm -rf ../feeds/luci/applications/luci-app-passwall
+	rm -f ./feeds/luci/luci-app-passwall
+fi
+if is_replaced passwall2; then
+	rm -rf ../feeds/luci/applications/luci-app-passwall2
+	rm -f ./feeds/luci/luci-app-passwall2
+fi
+if is_replaced mosdns; then
+	rm -rf ../feeds/luci/applications/luci-app-mosdns
+	rm -f ./feeds/luci/luci-app-mosdns
+fi
+# dockerman/bypass 属于独立策略，本次不因其它包替换成功而附带清理。
 rm -rf ../feeds/packages/net/v2ray-geodata ./feeds/packages/net/v2ray-geodata \
 	./feeds/packages/v2ray-geodata ./v2ray-geodata
 # feeds 的 dae 与 kdae 同名，谁生效看扫描顺序
