@@ -96,3 +96,21 @@ function generate_config() {
   set_kernel_size
   cat_kernel_config "target/linux/qualcommax/${target}/config-default"
 }
+
+function resolve_device_params() {
+  local config_file="$GITHUB_WORKSPACE/Config/${WRT_CONFIG}.txt"
+  [ -f "$config_file" ] || { echo "::error::找不到配置：$config_file"; return 1; }
+  [ -n "${WRT_ARCH:-}" ] || WRT_ARCH="$(sed -n 's/^CONFIG_TARGET_DEVICE_[^[:space:]]*_DEVICE_\([^=[:space:]]*\)=y$/\1/p' "$config_file" | head -n 1)"
+  [ -n "$WRT_ARCH" ] || { echo "::error::WRT_ARCH 为空，无法定位设备"; return 1; }
+  WRT_TARGET="$(sed -n 's/^CONFIG_TARGET_\([A-Za-z0-9_]*\)=y$/\1/p' "$config_file" | head -n 1 | tr '[:lower:]' '[:upper:]')"
+  [ -n "$WRT_TARGET" ] || { echo "::error::无法从 $config_file 解析 WRT_TARGET"; return 1; }
+  export WRT_ARCH WRT_TARGET
+}
+
+function prepare_config() {
+  resolve_device_params &&
+    generate_config &&
+    bash "$GITHUB_WORKSPACE/Scripts/Settings.sh" &&
+    make defconfig &&
+    bash "$GITHUB_WORKSPACE/Scripts/AssertConfig.sh"
+}

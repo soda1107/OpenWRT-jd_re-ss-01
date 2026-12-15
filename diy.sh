@@ -25,9 +25,6 @@ export WRT_THEME='argon'
 export WRT_IP='192.168.10.1'
 export WRT_MARK='DaeWRT'
 export CI_NAME='QCA-6.18-VIKINGYFY'
-export WRT_ARCH=$(sed -n 's/.*_DEVICE_\(.*\)_DEVICE_.*/\1/p' $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt | head -n 1)
-export WRT_TARGET=$(grep -m 1 -oP '^CONFIG_TARGET_\K[\w]+(?=\=y)' $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt | tr '[:lower:]' '[:upper:]')
-
 . $GITHUB_WORKSPACE/Scripts/function.sh
 
 if [ ! -d "$WRT_DIR" ]; then
@@ -48,9 +45,4 @@ $GITHUB_WORKSPACE/Scripts/Packages.sh
 $GITHUB_WORKSPACE/Scripts/Handles.sh
 cd ..
 
-generate_config
-
-$GITHUB_WORKSPACE/Scripts/Settings.sh
-
-make defconfig
-bash $GITHUB_WORKSPACE/Scripts/AssertConfig.sh
+prepare_config

@@ -145,18 +145,9 @@ jobs:
           echo "WRT_DATE=$(TZ=UTC-8 date +"%y.%m.%d-%H.%M.%S")" >> $GITHUB_ENV
           echo "WRT_MARK=${GITHUB_REPOSITORY%%/*}" >> $GITHUB_ENV
           echo "WRT_INFO=${WRT_SOURCE%%/*}" >> $GITHUB_ENV
-          # 解析失败会污染缓存 key，早失败
-          WRT_TARGET=$(grep -m 1 -oP '^CONFIG_TARGET_\K[\w]+(?=\=y)' ./Config/$WRT_CONFIG.txt)
-          [ -n "$WRT_TARGET" ] || { echo "::error::无法从 Config/$WRT_CONFIG.txt 解析 WRT_TARGET"; exit 1; }
-          echo "WRT_TARGET=$WRT_TARGET" >> $GITHUB_ENV
           echo "WRT_KVER=none" >> $GITHUB_ENV
           echo "WRT_LIST=none" >> $GITHUB_ENV
 
-          [[ -z ${WRT_ARCH:-} ]] && {
-            export WRT_ARCH=$(sed -n 's/.*_DEVICE_\(.*\)_DEVICE_.*/\1/p' $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt | head -n 1)
-            echo "WRT_ARCH=$WRT_ARCH" >> $GITHUB_ENV
-          }
-          [ -n "${WRT_ARCH:-}" ] || { echo "::error::WRT_ARCH 为空，无法定位设备"; exit 1; }
       - name: Clone Code
         run: |
           rm -rf ./wrt
@@ -196,14 +187,15 @@ jobs:
           . $GITHUB_WORKSPACE/Scripts/function.sh
           cd ./wrt/
 
-          generate_config && cat .config
-
-          $GITHUB_WORKSPACE/Scripts/Settings.sh
+          resolve_device_params &&
+            echo "WRT_TARGET=$WRT_TARGET" >> "$GITHUB_ENV" &&
+            echo "WRT_ARCH=$WRT_ARCH" >> "$GITHUB_ENV" &&
+            generate_config && cat .config &&
+            $GITHUB_WORKSPACE/Scripts/Settings.sh
           bash $GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh
 
-          make defconfig -j$(nproc)
-
-          bash $GITHUB_WORKSPACE/Scripts/AssertConfig.sh
+          make defconfig -j"$(nproc)" &&
+            bash $GITHUB_WORKSPACE/Scripts/AssertConfig.sh
 
       - name: Compute Toolchain Fingerprint
         if: env.WRT_TEST != 'true'
