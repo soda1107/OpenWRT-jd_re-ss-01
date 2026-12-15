@@ -145,6 +145,11 @@ jobs:
           echo "WRT_DATE=$(TZ=UTC-8 date +"%y.%m.%d-%H.%M.%S")" >> $GITHUB_ENV
           echo "WRT_MARK=${GITHUB_REPOSITORY%%/*}" >> $GITHUB_ENV
           echo "WRT_INFO=${WRT_SOURCE%%/*}" >> $GITHUB_ENV
+          # 解析失败会污染缓存 key，clone/feeds 前早失败。
+          . $GITHUB_WORKSPACE/Scripts/function.sh
+          resolve_device_params ci || exit 1
+          echo "WRT_TARGET=$WRT_TARGET" >> $GITHUB_ENV
+          echo "WRT_ARCH=$WRT_ARCH" >> $GITHUB_ENV
           echo "WRT_KVER=none" >> $GITHUB_ENV
           echo "WRT_LIST=none" >> $GITHUB_ENV
 
@@ -187,15 +192,10 @@ jobs:
           . $GITHUB_WORKSPACE/Scripts/function.sh
           cd ./wrt/
 
-          resolve_device_params &&
-            echo "WRT_TARGET=$WRT_TARGET" >> "$GITHUB_ENV" &&
-            echo "WRT_ARCH=$WRT_ARCH" >> "$GITHUB_ENV" &&
-            generate_config && cat .config &&
-            $GITHUB_WORKSPACE/Scripts/Settings.sh
-          bash $GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh
-
-          make defconfig -j"$(nproc)" &&
-            bash $GITHUB_WORKSPACE/Scripts/AssertConfig.sh
+          prepare_config "$GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh" ci || exit 1
+          cat .config
+          $GITHUB_WORKSPACE/Scripts/Settings.sh || exit 1
+          finish_config "$(nproc)" || exit 1
 
       - name: Compute Toolchain Fingerprint
         if: env.WRT_TEST != 'true'

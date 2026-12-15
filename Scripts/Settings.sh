@@ -27,6 +27,7 @@ sed -i 's/mirrors.vsean.net\/openwrt/mirror.nju.edu.cn\/immortalwrt/g' ./package
 sed -i "s/DirectInterface/Interface/g" ./package/network/services/dropbear/files/dropbear.config
 
 printf '%s\n' \
+	"CONFIG_PACKAGE_luci-theme-$WRT_THEME=y" \
 	"CONFIG_PACKAGE_luci-app-$WRT_THEME-config=y" >>./.config
 
 if [ -f "$GITHUB_WORKSPACE/Config/PRIVATE.txt" ]; then

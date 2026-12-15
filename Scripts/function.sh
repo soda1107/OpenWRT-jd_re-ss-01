@@ -83,34 +83,55 @@ function set_kernel_size() {
 
 function generate_config() {
   config_file=".config"
-  cat "$GITHUB_WORKSPACE/Config/${WRT_CONFIG}.txt" > "$config_file"
-  cat "$GITHUB_WORKSPACE/Config/GENERAL.txt" >> "$config_file"
+  cat "$GITHUB_WORKSPACE/Config/${WRT_CONFIG}.txt" > "$config_file" || return 1
+  cat "$GITHUB_WORKSPACE/Config/GENERAL.txt" >> "$config_file" || return 1
 
   local target="${WRT_ARCH#*_}"
 
   if [[ "$WRT_CONFIG" == *"NOWIFI"* ]]; then
-    remove_wifi "$target"
+    remove_wifi "$target" || return 1
   fi
 
-  cat_ebpf_config "$config_file"
-  set_kernel_size
-  cat_kernel_config "target/linux/qualcommax/${target}/config-default"
+  cat_ebpf_config "$config_file" || return 1
+  set_kernel_size || return 1
+  cat_kernel_config "target/linux/qualcommax/${target}/config-default" || return 1
 }
 
+# mode=ci → WRT_TARGET 小写；mode=local → WRT_TARGET 大写；WRT_ARCH 均为平台+子目标。
 function resolve_device_params() {
+  local mode="${1:-local}"
   local config_file="$GITHUB_WORKSPACE/Config/${WRT_CONFIG}.txt"
+  local target_raw
   [ -f "$config_file" ] || { echo "::error::找不到配置：$config_file"; return 1; }
-  [ -n "${WRT_ARCH:-}" ] || WRT_ARCH="$(sed -n 's/^CONFIG_TARGET_DEVICE_[^[:space:]]*_DEVICE_\([^=[:space:]]*\)=y$/\1/p' "$config_file" | head -n 1)"
+  [ -n "${WRT_ARCH:-}" ] || WRT_ARCH="$(sed -n 's/.*_DEVICE_\(.*\)_DEVICE_.*/\1/p' "$config_file" | head -n 1)"
   [ -n "$WRT_ARCH" ] || { echo "::error::WRT_ARCH 为空，无法定位设备"; return 1; }
-  WRT_TARGET="$(sed -n 's/^CONFIG_TARGET_\([A-Za-z0-9_]*\)=y$/\1/p' "$config_file" | head -n 1 | tr '[:lower:]' '[:upper:]')"
+  target_raw="$(sed -n 's/^CONFIG_TARGET_\([A-Za-z0-9_]*\)=y$/\1/p' "$config_file" | head -n 1)"
+  [ -n "$target_raw" ] || { echo "::error::无法从 $config_file 解析 WRT_TARGET"; return 1; }
+  if [ "$mode" = ci ]; then
+    WRT_TARGET="$target_raw"
+  else
+    WRT_TARGET="$(printf '%s' "$target_raw" | tr '[:lower:]' '[:upper:]')"
+  fi
   [ -n "$WRT_TARGET" ] || { echo "::error::无法从 $config_file 解析 WRT_TARGET"; return 1; }
   export WRT_ARCH WRT_TARGET
 }
 
+# 公共配置链：hook 参数由调用方显式传入；每步失败立即返回，&& 非末项也不吞错。
 function prepare_config() {
-  resolve_device_params &&
-    generate_config &&
-    bash "$GITHUB_WORKSPACE/Scripts/Settings.sh" &&
-    make defconfig &&
-    bash "$GITHUB_WORKSPACE/Scripts/AssertConfig.sh"
+  local hook="${1:-}"
+  local mode="${2:-local}"
+  resolve_device_params "$mode" || return 1
+  generate_config || return 1
+  [ -z "$hook" ] || { bash "$hook" || return 1; }
+  return 0
+}
+
+function finish_config() {
+  local jobs="${1:-}"
+  if [ -n "$jobs" ]; then
+    make defconfig "-j$jobs" || return 1
+  else
+    make defconfig || return 1
+  fi
+  bash "$GITHUB_WORKSPACE/Scripts/AssertConfig.sh" || return 1
 }

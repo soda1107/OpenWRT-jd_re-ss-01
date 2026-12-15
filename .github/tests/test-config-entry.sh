@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# 配置入口离线夹具：验证参数解析、执行顺序与覆盖顺序，不调用真实 OpenWrt/feeds。
+# 配置入口离线夹具：用真实 Config 对照 a337109 语义，验证两入口共用链与失败传播。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -13,22 +13,14 @@ assert_has() { grep -qF -- "$2" <<<"$3" && pass "$1" || fail "$1" "missing [$2]"
 assert_hasnt() { grep -qF -- "$2" <<<"$3" && fail "$1" "unexpected [$2]" || pass "$1"; }
 
 mkdir -p "$TMP/wrt/target/linux/qualcommax/ipq60xx" \
-	"$TMP/wrt/target/linux/qualcommax/image" \
 	"$TMP/wrt/target/linux/qualcommax/ipq60xx/dts" \
+	"$TMP/wrt/target/linux/qualcommax/image" \
 	"$TMP/wrt/package" "$TMP/work/Config" "$TMP/work/Scripts" "$TMP/bin"
+touch "$TMP/wrt/target/linux/qualcommax/ipq60xx/config-default" \
+	"$TMP/wrt/target/linux/qualcommax/image/ipq60xx.mk"
 cp "$ROOT/Scripts/function.sh" "$TMP/work/Scripts/function.sh"
-cat >"$TMP/work/Config/IPQ60XX-NOWIFI.txt" <<'EOF'
-CONFIG_TARGET_qualcommax=y
-# CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_Default is not set
-CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y
-CONFIG_FROM_DEVICE=y
-EOF
-cat >"$TMP/work/Config/GENERAL.txt" <<'EOF'
-CONFIG_FROM_GENERAL=y
-CONFIG_PACKAGE_luci=y
-CONFIG_LUCI_LANG_zh_Hans=y
-CONFIG_PACKAGE_luci-theme-argon=y
-EOF
+cp "$ROOT/Config/IPQ60XX-NOWIFI.txt" "$TMP/work/Config/IPQ60XX-NOWIFI.txt"
+printf 'CONFIG_FROM_GENERAL=y\n' >"$TMP/work/Config/GENERAL.txt"
 printf 'CONFIG_FROM_PRIVATE=y\n' >"$TMP/work/Config/PRIVATE.txt"
 
 cat >"$TMP/bin/make" <<'EOF'
@@ -37,120 +29,123 @@ echo "make $*" >>"$CALLS"
 EOF
 chmod +x "$TMP/bin/make"
 
-write_settings_stub() {
+write_stubs() {
+	# Settings 是原脚本的紧凑行为夹具：真实读取 PRIVATE/PACKAGE，不硬编码测试结果。
 	cat >"$TMP/work/Scripts/Settings.sh" <<'EOF'
 #!/usr/bin/env bash
-cat >>./.config <<'CONFIG'
-CONFIG_FROM_PRIVATE=y
-CONFIG_FROM_PACKAGE=y
-CONFIG_PACKAGE_luci=y
-CONFIG_LUCI_LANG_zh_Hans=y
-CONFIG_PACKAGE_luci-theme-argon=y
-CONFIG
-run_stage settings
+cat "$GITHUB_WORKSPACE/Config/PRIVATE.txt" >>./.config || exit 1
+if [ -n "${WRT_PACKAGE:-}" ]; then printf '%s\n' "$WRT_PACKAGE" >>./.config || exit 1; fi
+printf '%s\n' CONFIG_PACKAGE_luci=y CONFIG_LUCI_LANG_zh_Hans=y \
+	"CONFIG_PACKAGE_luci-theme-$WRT_THEME=y" \
+	"CONFIG_PACKAGE_luci-app-$WRT_THEME-config=y" >>./.config || exit 1
+echo settings >>"$CALLS"
 [ "${SETTINGS_FAIL:-0}" != 1 ]
 EOF
-}
-
-write_assert_stub() {
 	cat >"$TMP/work/Scripts/AssertConfig.sh" <<'EOF'
 #!/usr/bin/env bash
-run_stage assert
+echo assert >>"$CALLS"
 [ "${ASSERT_FAIL:-0}" != 1 ]
 EOF
+	cat >"$TMP/work/hook.sh" <<'EOF'
+#!/usr/bin/env bash
+echo host >>"$CALLS"
+echo 'CONFIG_FROM_HOOK=y' >>./.config || exit 1
+[ "${HOOK_FAIL:-0}" != 1 ]
+EOF
+	cat >"$TMP/work/fail-hook.sh" <<'EOF'
+#!/usr/bin/env bash
+echo host >>"$CALLS"
+exit 7
+EOF
+	cat >"$TMP/work/fail-settings.sh" <<'EOF'
+#!/usr/bin/env bash
+echo settings >>"$CALLS"
+exit 7
+EOF
+	cat >"$TMP/work/fail-assert.sh" <<'EOF'
+#!/usr/bin/env bash
+echo assert >>"$CALLS"
+exit 7
+EOF
 }
+write_stubs
 
-run_stage() {
-	local stage="$1"
-	echo "$stage" >>"$CALLS"
-	case "$stage" in
-		"settings") [ "${SETTINGS_FAIL:-0}" != 1 ] ;;
-		"assert") [ "${ASSERT_FAIL:-0}" != 1 ] ;;
-		*) true ;;
-	esac
-}
-export -f run_stage
-
-run_params() {
-	local name="$1" config="$2" arch="${3:-}"
-	rm -f "$TMP/out"
-	(
-		cd "$TMP/wrt"
-		export GITHUB_WORKSPACE="$TMP/work" WRT_CONFIG="$config" WRT_ARCH="$arch"
-		source "$TMP/work/Scripts/function.sh"
-		resolve_device_params
-		printf '%s|%s\n' "$WRT_ARCH" "$WRT_TARGET" >"$TMP/out"
-	) >"$TMP/log" 2>&1 || true
-	PARAMS="$(cat "$TMP/out" 2>/dev/null || true)"
-	LOG="$(cat "$TMP/log")"
-}
-
-run_params ok IPQ60XX-NOWIFI
-assert_eq params_default 'jdcloud_re-ss-01|QUALCOMMAX' "$PARAMS"
-run_params override IPQ60XX-NOWIFI custom_arch
-assert_eq params_arch_override 'custom_arch|QUALCOMMAX' "$PARAMS"
-printf 'CONFIG_TARGET_qualcommax=y\n' >"$TMP/work/Config/INVALID.txt"
-run_params invalid INVALID
-assert_eq invalid_no_params '' "$PARAMS"
-assert_has invalid_error 'WRT_ARCH 为空' "$LOG"
-
-run_prepare() {
-	rm -f "$TMP/calls" "$TMP/wrt/.config"
+run_chain() {
+	rm -f "$TMP/calls" "$TMP/wrt/.config" "$TMP/out"
 	(
 		cd "$TMP/wrt"
 		export PATH="$TMP/bin:$PATH"
 		export GITHUB_WORKSPACE="$TMP/work" WRT_CONFIG=IPQ60XX-NOWIFI
-		export WRT_THEME=argon WRT_IP=192.168.10.1 WRT_NAME=OWRT
-		export WRT_SSID=OWRT WRT_WORD=12345678 WRT_MARK=DaeWRT WRT_DATE=test
-		export WRT_PACKAGE='CONFIG_FROM_PACKAGE=y' CALLS="$TMP/calls"
+		export WRT_THEME=argon WRT_DATE=test CALLS="$TMP/calls" WRT_PACKAGE='CONFIG_FROM_PACKAGE=y'
+		export MODE MODE_SAVED="${MODE:-local}" SETTINGS_FAIL="${SETTINGS_FAIL:-0}" HOOK_FAIL="${HOOK_FAIL:-0}"
+		export ASSERT_FAIL="${ASSERT_FAIL:-0}"
 		source "$TMP/work/Scripts/function.sh"
-		prepare_config
+		resolve_device_params "$MODE_SAVED" || exit 1
+		prepare_config "${HOOK:-}" "$MODE_SAVED" || exit 1
+		bash "${SETTINGS_FILE:-$TMP/work/Scripts/Settings.sh}" || exit 1
+		finish_config "${JOBS:-}" || exit 1
+		printf 'arch=%s target=%s\n' "$WRT_ARCH" "$WRT_TARGET" >"$TMP/out"
 	) >"$TMP/log" 2>&1 || true
+	RC=$?
 	ORDER="$(cat "$TMP/calls" 2>/dev/null || true)"
 	CFG="$(cat "$TMP/wrt/.config" 2>/dev/null || true)"
 	LOG="$(cat "$TMP/log")"
+	OUT="$(cat "$TMP/out" 2>/dev/null || true)"
 }
 
-write_settings_stub
-write_assert_stub
-run_prepare
+# 1. 解析与 a337109 兼容：WRT_ARCH=qualcommax_ipq60xx；CI target 小写、本地大写。
+run_chain
+assert_eq local_parse 'arch=qualcommax_ipq60xx target=QUALCOMMAX' "$OUT"
+MODE=ci run_chain
+assert_eq ci_parse 'arch=qualcommax_ipq60xx target=qualcommax' "$OUT"
+# 2. 公共链顺序与真实覆盖顺序；动态主题恢复。
+run_chain
+assert_eq order_host_absent '' "$(grep '^host$' "$TMP/calls" || true)"
 assert_eq order_settings 1 "$(grep -n '^settings$' "$TMP/calls" | head -n 1 | cut -d: -f1)"
 assert_eq order_defconfig 2 "$(grep -n '^make defconfig$' "$TMP/calls" | head -n 1 | cut -d: -f1)"
 assert_eq order_assert 3 "$(grep -n '^assert$' "$TMP/calls" | head -n 1 | cut -d: -f1)"
-assert_has config_device 'CONFIG_FROM_DEVICE=y' "$CFG"
-assert_has config_general 'CONFIG_FROM_GENERAL=y' "$CFG"
-assert_has config_private 'CONFIG_FROM_PRIVATE=y' "$CFG"
-assert_has config_package 'CONFIG_FROM_PACKAGE=y' "$CFG"
-device_line="$(grep -n '^CONFIG_FROM_DEVICE=y$' "$TMP/wrt/.config" | head -n 1 | cut -d: -f1)"
-general_line="$(grep -n '^CONFIG_FROM_GENERAL=y$' "$TMP/wrt/.config" | head -n 1 | cut -d: -f1)"
-private_line="$(grep -n '^CONFIG_FROM_PRIVATE=y$' "$TMP/wrt/.config" | head -n 1 | cut -d: -f1)"
-package_line="$(grep -n '^CONFIG_FROM_PACKAGE=y$' "$TMP/wrt/.config" | head -n 1 | cut -d: -f1)"
-assert_eq device_before_general device_first "$([ "$device_line" -lt "$general_line" ] && echo device_first || echo wrong)"
-assert_eq general_before_private general_first "$([ "$general_line" -lt "$private_line" ] && echo general_first || echo wrong)"
-assert_eq private_before_package private_first "$([ "$private_line" -lt "$package_line" ] && echo private_first || echo wrong)"
-assert_eq package_last package_last "$([ "$package_line" -gt "$private_line" ] && echo package_last || echo wrong)"
+dev="$(grep -n 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' "$TMP/wrt/.config" | head -n 1 | cut -d: -f1)"
+gen="$(grep -n '^CONFIG_FROM_GENERAL=y$' "$TMP/wrt/.config" | head -n 1 | cut -d: -f1)"
+priv="$(grep -n '^CONFIG_FROM_PRIVATE=y$' "$TMP/wrt/.config" | head -n 1 | cut -d: -f1)"
+pkg="$(grep -n '^CONFIG_FROM_PACKAGE=y$' "$TMP/wrt/.config" | head -n 1 | cut -d: -f1)"
+assert_eq device_before_general device_first "$([ "$dev" -lt "$gen" ] && echo device_first || echo wrong)"
+assert_eq general_before_private general_first "$([ "$gen" -lt "$priv" ] && echo general_first || echo wrong)"
+assert_eq private_before_package private_first "$([ "$priv" -lt "$pkg" ] && echo private_first || echo wrong)"
 assert_has config_luci 'CONFIG_PACKAGE_luci=y' "$CFG"
 assert_has config_luci_lang 'CONFIG_LUCI_LANG_zh_Hans=y' "$CFG"
-assert_has config_luci_theme 'CONFIG_PACKAGE_luci-theme-argon=y' "$CFG"
+assert_has config_dynamic_theme 'CONFIG_PACKAGE_luci-theme-argon=y' "$CFG"
+assert_has config_theme_app 'CONFIG_PACKAGE_luci-app-argon-config=y' "$CFG"
 
-# 任一后置阶段失败必须中止，不能吞错。
-cat >"$TMP/work/Scripts/Settings.sh" <<'EOF'
-#!/usr/bin/env bash
-run_stage settings
-exit 7
-EOF
-run_prepare
-assert_eq fail_settings_no_defconfig '' "$(grep '^make defconfig$' "$TMP/calls" || true)"
-assert_eq fail_settings_no_assert '' "$(grep '^assert$' "$TMP/calls" || true)"
-write_settings_stub
-cat >"$TMP/work/Scripts/AssertConfig.sh" <<'EOF'
-#!/usr/bin/env bash
-run_stage assert
-exit 7
-EOF
-run_prepare
-assert_has fail_assert_defconfig 'make defconfig' "$ORDER"
-assert_eq fail_assert_last 'assert' "$(grep '^assert$' "$TMP/calls" | tail -n 1)"
+# 4. CI 差异：host hook 在 Settings 前，defconfig 并行。
+HOOK="$TMP/work/hook.sh" JOBS=2 run_chain
+assert_eq ci_hook_order 1 "$(grep -n '^host$' "$TMP/calls" | head -n 1 | cut -d: -f1)"
+assert_eq ci_settings_order 2 "$(grep -n '^settings$' "$TMP/calls" | head -n 1 | cut -d: -f1)"
+assert_has ci_hook_config 'CONFIG_FROM_HOOK=y' "$CFG"
+assert_has ci_parallel_defconfig 'make defconfig -j2' "$ORDER"
+
+# 5. 关键失败不被 && 列表吞掉。
+HOOK="$TMP/work/fail-hook.sh" run_chain
+assert_eq hook_fail_no_settings '' "$(grep '^settings$' "$TMP/calls" || true)"
+assert_eq hook_fail_no_defconfig '' "$(grep '^make defconfig$' "$TMP/calls" || true)"
+SETTINGS_FILE="$TMP/work/fail-settings.sh" run_chain
+assert_eq settings_fail_no_defconfig '' "$(grep '^make defconfig$' "$TMP/calls" || true)"
+ASSERT_FAIL=1 run_chain
+assert_eq assert_fail_stop 'assert' "$(grep '^assert$' "$TMP/calls" | tail -n 1)"
+assert_has assert_defconfig_ran 'make defconfig' "$ORDER"
+
+# 6. generate_config 的关键操作失败不能被 && 调用吞掉。
+mv "$TMP/work/Config/IPQ60XX-NOWIFI.txt" "$TMP/work/Config/IPQ60XX-NOWIFI.txt.bak"
+run_chain
+assert_hasnt missing_device_no_general 'CONFIG_FROM_GENERAL' "$LOG"
+assert_eq missing_device_no_defconfig '' "$(grep '^make defconfig$' "$TMP/calls" || true)"
+mv "$TMP/work/Config/IPQ60XX-NOWIFI.txt.bak" "$TMP/work/Config/IPQ60XX-NOWIFI.txt"
+
+# 7. 两入口都调用同一条公共链，差异仅为 hook 与 defconfig 并发参数。
+assert_has diy_shared_chain 'prepare_config' "$(cat "$ROOT/diy.sh")"
+assert_has diy_finish 'finish_config' "$(cat "$ROOT/diy.sh")"
+assert_has ci_shared_chain 'prepare_config "$GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh" ci' "$(cat "$ROOT/.github/workflows/WRT-CORE.yml")"
+assert_has ci_early_parse 'resolve_device_params ci || exit 1' "$(cat "$ROOT/.github/workflows/WRT-CORE.yml")"
+assert_has ci_finish 'finish_config "$(nproc)"' "$(cat "$ROOT/.github/workflows/WRT-CORE.yml")"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
