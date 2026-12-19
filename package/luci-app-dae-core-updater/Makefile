@@ -13,3 +13,5 @@ LUCI_PKGARCH:=all
 LUCI_DEPENDS:=+luci-base +rpcd +curl +ca-bundle +jsonfilter +apk-openssl
 
 include $(TOPDIR)/feeds/luci/luci.mk
+
+# call BuildPackage - OpenWrt buildroot signature
