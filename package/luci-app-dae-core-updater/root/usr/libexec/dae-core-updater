@@ -1,0 +1,815 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# 只替换 honk-core / dae 二进制；luci-app-daeuniverse 与 init 脚本留在固件里。
+
+API_URL="${DAEUP_API_URL:-https://api.github.com/repos/QiuSimons/luci-app-daeuniverse/releases/latest}"
+BIN_DIR="${DAEUP_BIN_DIR:-/usr/bin}"
+STATE_DIR="${DAEUP_STATE_DIR:-/usr/lib/dae-core-updater}"
+BACKUP_DIR="$STATE_DIR/backup"
+RUN_DIR="${DAEUP_RUN_DIR:-/tmp/dae-core-updater}"
+INIT_SCRIPT="${DAEUP_INIT_SCRIPT:-/etc/init.d/daeuniverse}"
+SERVICE_SCRIPT="${DAEUP_SERVICE_SCRIPT:-/etc/init.d/daeuniverse}"
+JOB_STATE="$RUN_DIR/job.state"
+JOB_LOG="$RUN_DIR/job.log"
+JOB_LOCK="$RUN_DIR/job.lock"
+RELEASE_JSON="$RUN_DIR/release.json"
+
+# 下载 + 解包 + 备份旧二进制的峰值约 185MB，再加余量
+MIN_FREE_KB=250000
+
+now() { date +%s; }
+
+log() {
+	msg="$(date '+%H:%M:%S') $*"
+	printf '%s\n' "$msg"
+	[ -n "${DAEUP_LOG_FILE:-}" ] && printf '%s\n' "$msg" >> "$DAEUP_LOG_FILE"
+	return 0
+}
+
+die() {
+	FAIL_MSG="$*"
+	log "错误：$*"
+	exit 1
+}
+
+json_escape() {
+	printf '%s' "$1" | awk '
+		BEGIN { ORS = "" }
+		{
+			gsub(/\\/, "\\\\")
+			gsub(/"/, "\\\"")
+			gsub(/\t/, "\\t")
+			gsub(/\r/, "")
+			if (NR > 1) printf "\\n"
+			print
+		}'
+}
+
+is_commit() {
+	printf '%s' "$1" | grep -Eq '^[0-9a-f]{7,40}$'
+}
+
+ensure_run_dir() {
+	mkdir -p "$RUN_DIR" 2>/dev/null
+	chmod 700 "$RUN_DIR" 2>/dev/null
+	return 0
+}
+
+ensure_state_dir() {
+	mkdir -p "$BACKUP_DIR" 2>/dev/null
+	return 0
+}
+
+core_bin() {
+	case "$1" in
+		dae) printf 'dae\n' ;;
+		*) printf 'honk-core\n' ;;
+	esac
+}
+
+active_core() {
+	local c
+	c="$(uci -q get daeuniverse.config.core 2>/dev/null)"
+	case "$c" in
+		dae) printf 'dae\n' ;;
+		*) printf 'honk\n' ;;
+	esac
+}
+
+installed_luci() {
+	apk list --installed 2>/dev/null |
+		awk '$1 ~ /^luci-app-daeuniverse-[0-9]/ { sub(/^luci-app-daeuniverse-/, "", $1); print $1; exit }'
+}
+
+read_honk_commit() {
+	[ -x "$BIN_DIR/honk-core" ] || return 0
+	"$BIN_DIR/honk-core" --version 2>/dev/null | awk 'NR == 1 { print $NF }' | grep -E '^[0-9a-f]{7,40}$'
+}
+
+read_dae_commit() {
+	[ -x "$BIN_DIR/dae" ] || return 0
+	"$BIN_DIR/dae" --version 2>/dev/null | awk 'NR == 1 { print $NF }' | grep -E '^[0-9a-f]{7,40}$'
+}
+
+current_commit() {
+	case "$1" in
+		honk) read_honk_commit ;;
+		dae) read_dae_commit ;;
+	esac
+}
+
+backup_commit() {
+	[ -f "$BACKUP_DIR/$1.meta" ] || return 0
+	sed -n 's/^commit=//p' "$BACKUP_DIR/$1.meta" 2>/dev/null | head -n 1
+}
+
+state_get() {
+	[ -f "$JOB_STATE" ] || return 0
+	sed -n "s/^$1=//p" "$JOB_STATE" 2>/dev/null | head -n 1
+}
+
+write_job_state() {
+	local st="$1" act="$2" core="$3" pid="$4" started="$5" finished="$6" ec="$7" msg tmp
+	msg="$(printf '%s' "$8" | tr '\n' ' ')"
+	mkdir -p "$RUN_DIR" 2>/dev/null
+	tmp="$JOB_STATE.tmp.$$"
+	{
+		printf 'state=%s\n' "$st"
+		printf 'action=%s\n' "$act"
+		printf 'core=%s\n' "$core"
+		printf 'pid=%s\n' "$pid"
+		printf 'started=%s\n' "$started"
+		printf 'finished=%s\n' "$finished"
+		printf 'exit=%s\n' "$ec"
+		printf 'message=%s\n' "$msg"
+	} > "$tmp" 2>/dev/null && mv -f "$tmp" "$JOB_STATE" 2>/dev/null
+	rc=$?
+	rm -f "$tmp" 2>/dev/null
+	return "$rc"
+}
+
+worker_alive() {
+	local pid="$1"
+	[ -n "$pid" ] && [ "$pid" != "0" ] || return 1
+	kill -0 "$pid" 2>/dev/null || return 1
+	[ -r "/proc/$pid/cmdline" ] || return 0
+	tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'dae-core-updater'
+}
+
+reap_stale_job() {
+	local st pid started
+	[ -f "$JOB_STATE" ] || {
+		rm -rf "$JOB_LOCK" 2>/dev/null
+		return 0
+	}
+	st="$(state_get state)"
+	[ "$st" = "running" ] || {
+		rm -rf "$JOB_LOCK" 2>/dev/null
+		return 0
+	}
+	pid="$(state_get pid)"
+	if worker_alive "$pid"; then
+		return 0
+	fi
+	# start 先写 pid=0 再拉起 worker，给这段启动窗口留几秒
+	if [ -z "$pid" ] || [ "$pid" = "0" ]; then
+		started="$(state_get started)"
+		case "$started" in
+			'' | *[!0-9]*) started=0 ;;
+		esac
+		if [ "$started" -gt 0 ] && [ "$(( $(now) - started ))" -lt 5 ]; then
+			return 0
+		fi
+	fi
+	write_job_state failed "$(state_get action)" "$(state_get core)" "${pid:-0}" \
+		"$(state_get started)" "$(now)" 124 "任务进程已退出（未正常结束）"
+	rm -rf "$JOB_LOCK" 2>/dev/null
+}
+
+job_json() {
+	local st act core pid started finished ec ec_json logtxt
+	reap_stale_job
+	if [ ! -f "$JOB_STATE" ]; then
+		printf '{"state":"idle","action":"","core":"","pid":0,"started":0,"finished":0,"exit":null,"message":"","log":""}'
+		return 0
+	fi
+	st="$(state_get state)"
+	act="$(state_get action)"
+	core="$(state_get core)"
+	pid="$(state_get pid)"
+	started="$(state_get started)"
+	finished="$(state_get finished)"
+	ec="$(state_get exit)"
+	case "$ec" in
+		'' | *[!0-9]*) ec_json=null ;;
+		*) ec_json="$ec" ;;
+	esac
+	case "$pid" in
+		'' | *[!0-9]*) pid=0 ;;
+	esac
+	case "$started" in
+		'' | *[!0-9]*) started=0 ;;
+	esac
+	case "$finished" in
+		'' | *[!0-9]*) finished=0 ;;
+	esac
+	logtxt=""
+	[ -f "$JOB_LOG" ] && logtxt="$(tail -n 80 "$JOB_LOG" 2>/dev/null)"
+	printf '{"state":"%s","action":"%s","core":"%s","pid":%s,"started":%s,"finished":%s,"exit":%s,"message":"%s","log":"%s"}' \
+		"$st" "$act" "$core" "$pid" "$started" "$finished" "$ec_json" \
+		"$(json_escape "$(state_get message)")" "$(json_escape "$logtxt")"
+}
+
+status_cmd() {
+	ensure_run_dir
+	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"}},"job":%s}\n' \
+		"$(active_core)" \
+		"$(json_escape "$(installed_luci)")" \
+		"$(json_escape "$(read_honk_commit)")" \
+		"$(json_escape "$(backup_commit honk-core)")" \
+		"$(json_escape "$(read_dae_commit)")" \
+		"$(json_escape "$(backup_commit dae)")" \
+		"$(job_json)"
+}
+
+fetch_release() {
+	local tmp
+	mkdir -p "$RUN_DIR" 2>/dev/null || return 1
+	tmp="$RELEASE_JSON.tmp.$$"
+	if ! curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 8 --max-time 25 \
+		-H 'Accept: application/vnd.github+json' \
+		-H 'User-Agent: luci-app-dae-core-updater' \
+		-o "$tmp" "$API_URL" 2>/dev/null; then
+		rm -f "$tmp"
+		return 1
+	fi
+	mv -f "$tmp" "$RELEASE_JSON" || return 1
+	return 0
+}
+
+parse_release() {
+	local json="$1" rest hp dp i an au ad asz ad_hash hver dver
+	[ -f "$json" ] || return 1
+	rel_tag="$(jsonfilter -i "$json" -e '@.tag_name' 2>/dev/null)"
+	rel_published="$(jsonfilter -i "$json" -e '@.published_at' 2>/dev/null)"
+	case "$rel_tag" in
+		daeuniverse_*-r*_honk_*_dae_*) ;;
+		*) return 1 ;;
+	esac
+	rest="${rel_tag#daeuniverse_}"
+	rel_luci="${rest%%_honk_*}"
+	hp="${rest#*_honk_}"
+	hp="${hp%%_dae_*}"
+	dp="${rest##*_dae_}"
+	rel_honk_date="${hp%_*}"
+	rel_honk_commit="${hp##*_}"
+	rel_dae_date="${dp%_*}"
+	rel_dae_commit="${dp##*_}"
+
+	printf '%s' "$rel_luci" | grep -Eq '^[0-9][0-9A-Za-z.]*-r[0-9]+$' || return 1
+	printf '%s' "$rel_honk_date" | grep -Eq '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$' || return 1
+	printf '%s' "$rel_dae_date" | grep -Eq '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$' || return 1
+	is_commit "$rel_honk_commit" || return 1
+	is_commit "$rel_dae_commit" || return 1
+
+	asset_honk_name=""
+	asset_honk_url=""
+	asset_honk_digest=""
+	asset_honk_size=0
+	asset_dae_name=""
+	asset_dae_url=""
+	asset_dae_digest=""
+	asset_dae_size=0
+	asset_luci_url=""
+	asset_luci_digest=""
+
+	i=0
+	while :; do
+		an="$(jsonfilter -i "$json" -e "@.assets[$i].name" 2>/dev/null)" || break
+		[ -n "$an" ] || break
+		au="$(jsonfilter -i "$json" -e "@.assets[$i].browser_download_url" 2>/dev/null)"
+		ad="$(jsonfilter -i "$json" -e "@.assets[$i].digest" 2>/dev/null)"
+		asz="$(jsonfilter -i "$json" -e "@.assets[$i].size" 2>/dev/null)"
+		ad_hash="${ad#sha256:}"
+		case "$an" in
+			honk-*-aarch64_generic-openwrt-25.12.*.apk)
+				asset_honk_name="$an"
+				asset_honk_url="$au"
+				asset_honk_digest="$ad_hash"
+				asset_honk_size="${asz:-0}"
+				;;
+			dae-*-aarch64_generic-openwrt-25.12.*.apk)
+				asset_dae_name="$an"
+				asset_dae_url="$au"
+				asset_dae_digest="$ad_hash"
+				asset_dae_size="${asz:-0}"
+				;;
+			"luci-app-daeuniverse-${rel_luci}-openwrt-25.12."*.apk)
+				asset_luci_url="$au"
+				asset_luci_digest="$ad_hash"
+				;;
+		esac
+		i=$((i + 1))
+	done
+
+	[ -n "$asset_honk_url" ] && [ -n "$asset_dae_url" ] || return 1
+	printf '%s' "$asset_honk_digest" | grep -Eq '^[0-9a-f]{64}$' || return 1
+	printf '%s' "$asset_dae_digest" | grep -Eq '^[0-9a-f]{64}$' || return 1
+	hver="${asset_honk_name#honk-}"
+	hver="${hver%%-*}"
+	[ "$hver" = "${rel_honk_date}.${rel_honk_commit}" ] || return 1
+	dver="${asset_dae_name#dae-}"
+	dver="${dver%%-*}"
+	[ "$dver" = "${rel_dae_date}.${rel_dae_commit}" ] || return 1
+	case "$asset_honk_size$asset_dae_size" in
+		*[!0-9]*) asset_honk_size=0; asset_dae_size=0 ;;
+	esac
+	[ "$asset_honk_size" -le 0 ] && asset_honk_size=0
+	[ "$asset_dae_size" -le 0 ] && asset_dae_size=0
+
+	if [ -n "$asset_luci_url" ]; then
+		if ! printf '%s' "$asset_luci_digest" | grep -Eq '^[0-9a-f]{64}$'; then
+			asset_luci_url=""
+			asset_luci_digest=""
+		fi
+	fi
+	return 0
+}
+
+check_cmd() {
+	local lv hc dc core_only gate_msg hu du
+	ensure_run_dir
+	if ! fetch_release; then
+		printf '{"ok":false,"error":"无法获取上游 release 信息（网络不可达或 GitHub API 限流）"}\n'
+		return 0
+	fi
+	if ! parse_release "$RELEASE_JSON"; then
+		printf '{"ok":false,"error":"无法解析最新 release，或其中没有 aarch64/25.12 的 honk、dae 资产"}\n'
+		return 0
+	fi
+
+	lv="$(installed_luci)"
+	hc="$(read_honk_commit)"
+	dc="$(read_dae_commit)"
+	if [ -z "$lv" ]; then
+		core_only=false
+		gate_msg="读不到本机 luci-app-daeuniverse 版本，拒绝只更新核心"
+	elif [ "$lv" = "$rel_luci" ]; then
+		core_only=true
+		gate_msg="本机 luci-app-daeuniverse $lv 与 release 一致，可只更新核心"
+	else
+		core_only=false
+		gate_msg="release 基于 luci-app-daeuniverse $rel_luci，本机为 $lv：init/前端可能已变化，拒绝只更新核心，请重编固件"
+	fi
+	hu=true
+	[ "$hc" = "$rel_honk_commit" ] && hu=false
+	du=true
+	[ "$dc" = "$rel_dae_commit" ] && du=false
+
+	printf '{"ok":true,"tag":"%s","published_at":"%s","release_url":"https://github.com/QiuSimons/luci-app-daeuniverse/releases/tag/%s","core_only":%s,"gate_message":"%s","installed":{"honk":"%s","dae":"%s"},"luci":{"installed":"%s","release":"%s"},"latest":{"honk":{"date":"%s","commit":"%s","update":%s,"size":%s,"asset":"%s"},"dae":{"date":"%s","commit":"%s","update":%s,"size":%s,"asset":"%s"}},"message":"%s"}\n' \
+		"$(json_escape "$rel_tag")" \
+		"$(json_escape "$rel_published")" \
+		"$(json_escape "$rel_tag")" \
+		"$core_only" \
+		"$(json_escape "$gate_msg")" \
+		"$(json_escape "$hc")" \
+		"$(json_escape "$dc")" \
+		"$(json_escape "$lv")" \
+		"$(json_escape "$rel_luci")" \
+		"$rel_honk_date" "$rel_honk_commit" "$hu" "$asset_honk_size" "$(json_escape "$asset_honk_name")" \
+		"$rel_dae_date" "$rel_dae_commit" "$du" "$asset_dae_size" "$(json_escape "$asset_dae_name")" \
+		"$(json_escape "$gate_msg")"
+}
+
+download_file() {
+	local url="$1" dest="$2"
+	curl -fsSL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 300 \
+		-H 'User-Agent: luci-app-dae-core-updater' \
+		-o "$dest.part" "$url" 2>/dev/null || {
+		rm -f "$dest.part"
+		return 1
+	}
+	mv -f "$dest.part" "$dest" || return 1
+}
+
+sha256_file() {
+	sha256sum "$1" 2>/dev/null | awk '{ print $1 }'
+}
+
+verify_digest() {
+	local actual
+	actual="$(sha256_file "$1")"
+	[ -n "$actual" ] && [ "$actual" = "$2" ]
+}
+
+normalize_init() {
+	awk '
+		/^(hijack|restore)_resolv_conf\(\)[[:space:]]*\{[[:space:]]*$/ { skip = 1; print; next }
+		skip { if ($0 ~ /^\}[[:space:]]*$/) { skip = 0; print }; next }
+		{ print }
+	' "$1"
+}
+
+check_init_compat() {
+	local work="$1" luci_apk rel_init
+	luci_apk="$work/luci.apk"
+	[ -f "$INIT_SCRIPT" ] || {
+		log "找不到本机 init 脚本 $INIT_SCRIPT"
+		return 1
+	}
+	if [ -z "$asset_luci_url" ]; then
+		log "release 未提供 luci-app-daeuniverse apk，跳过 init 脚本对比（版本门已通过）"
+		return 0
+	fi
+	log "下载 release 的 luci-app-daeuniverse apk 以核对 init 脚本..."
+	download_file "$asset_luci_url" "$luci_apk" || {
+		log "下载 luci apk 失败"
+		return 1
+	}
+	verify_digest "$luci_apk" "$asset_luci_digest" || {
+		log "luci apk sha256 校验失败"
+		return 1
+	}
+	mkdir -p "$work/stage-luci" || return 1
+	apk extract --allow-untrusted --destination "$work/stage-luci" "$luci_apk" >/dev/null 2>&1 || {
+		log "解包 luci apk 失败"
+		return 1
+	}
+	rel_init="$work/stage-luci/etc/init.d/daeuniverse"
+	[ -f "$rel_init" ] || {
+		log "release luci 包内缺少 etc/init.d/daeuniverse"
+		return 1
+	}
+	normalize_init "$INIT_SCRIPT" > "$work/local.init" 2>/dev/null || return 1
+	normalize_init "$rel_init" > "$work/release.init" 2>/dev/null || return 1
+	if ! cmp -s "$work/local.init" "$work/release.init"; then
+		log "init 脚本与 release 不一致（已忽略 resolv 函数体）：上游可能改了启动方式或版本号未变，拒绝只更新核心"
+		return 1
+	fi
+	log "init 脚本校验通过：除本地 resolv 补丁外与 release 一致"
+	return 0
+}
+
+stage_core() {
+	local core="$1" apk="$2" stage="$3" want="$4" bin pkg files expected actual
+	bin="$(core_bin "$core")"
+	pkg="$core"
+	rm -rf "$stage"
+	mkdir -p "$stage" || return 1
+	if ! apk extract --allow-untrusted --destination "$stage" "$apk" >/dev/null 2>&1; then
+		log "$core 解包失败"
+		return 1
+	fi
+	files="$(cd "$stage" && find . -type f 2>/dev/null | sed 's|^\./||' | sort | tr '\n' ' ')"
+	expected="lib/apk/packages/$pkg.list usr/bin/$bin "
+	[ "$files" = "$expected" ] || {
+		log "$core 包内文件集合与预期不符：$files"
+		return 1
+	}
+	[ -x "$stage/usr/bin/$bin" ] || {
+		log "$core 解出的 $bin 不可执行"
+		return 1
+	}
+	actual="$("$stage/usr/bin/$bin" --version 2>/dev/null | awk 'NR == 1 { print $NF }')"
+	[ "$actual" = "$want" ] || {
+		log "$core --version 返回 ${actual:-空}，预期 $want"
+		return 1
+	}
+	log "$core 预编译二进制校验通过：$actual"
+	return 0
+}
+
+backup_current() {
+	local core="$1" bin src cur
+	bin="$(core_bin "$core")"
+	src="$BIN_DIR/$bin"
+	[ -f "$src" ] || {
+		log "找不到现有 $src"
+		return 1
+	}
+	mkdir -p "$BACKUP_DIR" || return 1
+	cp -p "$src" "$BACKUP_DIR/$bin.new.$$" || {
+		log "备份 $bin 失败"
+		rm -f "$BACKUP_DIR/$bin.new.$$"
+		return 1
+	}
+	mv -f "$BACKUP_DIR/$bin.new.$$" "$BACKUP_DIR/$bin" || return 1
+	cur="$("$src" --version 2>/dev/null | awk 'NR == 1 { print $NF }')"
+	{
+		printf 'commit=%s\n' "$cur"
+		printf 'saved_at=%s\n' "$(now)"
+	} > "$BACKUP_DIR/$bin.meta.new.$$" &&
+		mv -f "$BACKUP_DIR/$bin.meta.new.$$" "$BACKUP_DIR/$bin.meta" || return 1
+	return 0
+}
+
+restore_core() {
+	local core="$1" bin
+	bin="$(core_bin "$core")"
+	[ -f "$BACKUP_DIR/$bin" ] || return 1
+	mv -f "$BACKUP_DIR/$bin" "$BIN_DIR/$bin" || return 1
+	chmod 0755 "$BIN_DIR/$bin" 2>/dev/null
+	rm -f "$BACKUP_DIR/$bin.meta"
+	return 0
+}
+
+wait_service_ready() {
+	local bin="$1" i=1 ok=0
+	while [ "$i" -le 6 ]; do
+		sleep 1
+		if "$SERVICE_SCRIPT" running >/dev/null 2>&1 && pidof "$bin" >/dev/null 2>&1; then
+			ok=1
+			break
+		fi
+		i=$((i + 1))
+	done
+	[ "$ok" = 1 ] || {
+		log "等待 $bin 启动超时"
+		return 1
+	}
+	sleep 2
+	"$SERVICE_SCRIPT" running >/dev/null 2>&1 && pidof "$bin" >/dev/null 2>&1 || {
+		log "$bin 启动后不稳定（已退出）"
+		return 1
+	}
+	return 0
+}
+
+restart_and_verify() {
+	local bin="$1" core="$2"
+	log "重启 daeuniverse 服务（活跃核心：$core）..."
+	if ! "$SERVICE_SCRIPT" restart >/dev/null 2>&1; then
+		log "daeuniverse restart 返回失败"
+		return 1
+	fi
+	wait_service_ready "$bin" || return 1
+	log "daeuniverse 已使用新核心运行（$bin）"
+	return 0
+}
+
+update_worker() {
+	local target="$1" lv cur_honk cur_dae want_honk=0 want_dae=0 free_kb active changed c bin
+	log "开始更新核心：$target"
+	log "获取上游 release 信息..."
+	fetch_release || die "无法获取上游 release 信息（网络或 GitHub API 限流）"
+	parse_release "$RELEASE_JSON" || die "无法解析最新 release，或缺少 aarch64/25.12 资产"
+	log "最新 release：$rel_tag"
+
+	lv="$(installed_luci)"
+	[ -n "$lv" ] || die "读不到本机 luci-app-daeuniverse 版本，拒绝只更新核心"
+	[ "$lv" = "$rel_luci" ] || die "版本门：release 基于 luci-app-daeuniverse $rel_luci，本机为 $lv；init/前端可能已变化，请重编固件"
+	log "版本门通过：luci-app-daeuniverse $lv 与 release 一致"
+
+	cur_honk="$(read_honk_commit)"
+	cur_dae="$(read_dae_commit)"
+	case "$target" in
+		honk)
+			[ "$cur_honk" = "$rel_honk_commit" ] || want_honk=1
+			;;
+		dae)
+			[ "$cur_dae" = "$rel_dae_commit" ] || want_dae=1
+			;;
+		both)
+			[ "$cur_honk" = "$rel_honk_commit" ] || want_honk=1
+			[ "$cur_dae" = "$rel_dae_commit" ] || want_dae=1
+			;;
+		*)
+			die "无效目标：$target（应为 honk / dae / both）"
+			;;
+	esac
+	if [ "$want_honk" = 0 ] && [ "$want_dae" = 0 ]; then
+		log "所选核心已是最新，无需更新"
+		return 0
+	fi
+	log "当前：honk ${cur_honk:-未知} → ${rel_honk_commit}；dae ${cur_dae:-未知} → ${rel_dae_commit}"
+
+	free_kb="$(df -Pk "$STATE_DIR" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+	case "$free_kb" in
+		'' | *[!0-9]*)
+			log "无法读取 $STATE_DIR 剩余空间，跳过空间检查"
+			;;
+		*)
+			[ "$free_kb" -ge "$MIN_FREE_KB" ] ||
+				die "剩余空间不足：至少需要 $((MIN_FREE_KB / 1024)) MB，当前只有 $((free_kb / 1024)) MB"
+			;;
+	esac
+
+	check_init_compat "$WORK_DIR" || die "init 脚本校验失败，拒绝只更新核心"
+
+	if [ "$want_honk" = 1 ]; then
+		log "下载 honk：$asset_honk_name"
+		download_file "$asset_honk_url" "$WORK_DIR/honk.apk" || die "下载 honk apk 失败"
+		verify_digest "$WORK_DIR/honk.apk" "$asset_honk_digest" || die "honk apk sha256 校验失败"
+		stage_core honk "$WORK_DIR/honk.apk" "$WORK_DIR/stage-honk" "$rel_honk_commit" ||
+			die "honk 预编译包校验失败"
+	fi
+	if [ "$want_dae" = 1 ]; then
+		log "下载 dae：$asset_dae_name"
+		download_file "$asset_dae_url" "$WORK_DIR/dae.apk" || die "下载 dae apk 失败"
+		verify_digest "$WORK_DIR/dae.apk" "$asset_dae_digest" || die "dae apk sha256 校验失败"
+		stage_core dae "$WORK_DIR/dae.apk" "$WORK_DIR/stage-dae" "$rel_dae_commit" ||
+			die "dae 预编译包校验失败"
+	fi
+
+	changed=""
+	if [ "$want_honk" = 1 ]; then
+		backup_current honk || die "备份 honk-core 失败"
+		mv -f "$WORK_DIR/stage-honk/usr/bin/honk-core" "$BIN_DIR/honk-core" ||
+			die "替换 honk-core 失败"
+		chmod 0755 "$BIN_DIR/honk-core" 2>/dev/null
+		changed="$changed honk"
+		log "honk-core 已替换：${cur_honk:-未知} → $rel_honk_commit"
+	fi
+	if [ "$want_dae" = 1 ]; then
+		backup_current dae || die "备份 dae 失败"
+		mv -f "$WORK_DIR/stage-dae/usr/bin/dae" "$BIN_DIR/dae" ||
+			die "替换 dae 失败"
+		chmod 0755 "$BIN_DIR/dae" 2>/dev/null
+		changed="$changed dae"
+		log "dae 已替换：${cur_dae:-未知} → $rel_dae_commit"
+	fi
+
+	active="$(active_core)"
+	case " $changed " in
+		*" $active "*)
+			[ -x "$SERVICE_SCRIPT" ] || die "找不到服务脚本 $SERVICE_SCRIPT"
+			if "$SERVICE_SCRIPT" running >/dev/null 2>&1; then
+				bin="$(core_bin "$active")"
+				if ! restart_and_verify "$bin" "$active"; then
+					log "新核心启动自检失败，回滚本次替换的核心..."
+					for c in $changed; do
+						restore_core "$c" || log "回滚 $c 失败"
+					done
+					"$SERVICE_SCRIPT" restart >/dev/null 2>&1 || true
+					sleep 2
+					if "$SERVICE_SCRIPT" running >/dev/null 2>&1 && pidof "$bin" >/dev/null 2>&1; then
+						log "已回滚到旧核心，服务恢复运行"
+						die "新核心启动失败，已自动回滚"
+					else
+						die "新核心启动失败且回滚后服务仍未恢复，请检查 /var/log/daeuniverse/daeuniverse.log"
+					fi
+				fi
+			else
+				log "daeuniverse 当前未运行，跳过重启与启动自检"
+			fi
+			;;
+		*)
+			log "更新的核心不是当前活跃核心（$active），无需重启服务"
+			;;
+	esac
+
+	log "更新完成：honk ${cur_honk:-未知} → $rel_honk_commit；dae ${cur_dae:-未知} → $rel_dae_commit"
+	return 0
+}
+
+rollback_worker() {
+	local target="$1" cores c bin cur new active changed need_restart old
+	case "$target" in
+		honk) cores="honk" ;;
+		dae) cores="dae" ;;
+		both) cores="honk dae" ;;
+		*) die "无效目标：$target（应为 honk / dae / both）" ;;
+	esac
+	log "开始回滚核心：$target"
+	changed=""
+	for c in $cores; do
+		bin="$(core_bin "$c")"
+		[ -f "$BACKUP_DIR/$bin" ] || continue
+		old="$(current_commit "$c")"
+		restore_core "$c" || die "恢复 $c 备份失败"
+		new="$(current_commit "$c")"
+		changed="$changed $c"
+		log "$c 已回滚：${old:-未知} → ${new:-未知}"
+	done
+	[ -n "$changed" ] || die "没有可回滚的备份"
+
+	active="$(active_core)"
+	case " $changed " in
+		*" $active "*)
+			need_restart=1
+			;;
+		*)
+			need_restart=0
+			;;
+	esac
+	if [ "$need_restart" = 1 ]; then
+		[ -x "$SERVICE_SCRIPT" ] || die "找不到服务脚本 $SERVICE_SCRIPT"
+		if "$SERVICE_SCRIPT" running >/dev/null 2>&1; then
+			bin="$(core_bin "$active")"
+			restart_and_verify "$bin" "$active" || die "回滚后服务未能恢复，请检查 /var/log/daeuniverse/daeuniverse.log"
+		else
+			log "daeuniverse 当前未运行，跳过重启与启动自检"
+		fi
+	else
+		log "回滚的核心不是当前活跃核心（$active），无需重启服务"
+	fi
+	log "回滚完成：$changed"
+	return 0
+}
+
+cleanup_worker() {
+	local rc=$?
+	[ -n "${WORK_DIR:-}" ] && rm -rf "$WORK_DIR"
+	if [ "${JOB_DONE:-0}" != "1" ]; then
+		[ -n "${FAIL_MSG:-}" ] || FAIL_MSG="任务中断（exit $rc）"
+		write_job_state failed "${JOB_ACTION:-}" "${JOB_TARGET:-}" "$$" "${JOB_STARTED:-0}" \
+			"$(now)" "${rc:-1}" "$FAIL_MSG"
+	fi
+	rm -rf "$JOB_LOCK" 2>/dev/null
+}
+
+worker_main() {
+	local action="$1" target="$2" rc
+	ensure_state_dir
+	# 与 /usr/bin 同一文件系统，后面的 mv 才是原子替换
+	WORK_DIR="$(mktemp -d "$STATE_DIR/work.XXXXXX")" || die "无法创建临时目录"
+	case "$action" in
+		update) update_worker "$target" ;;
+		rollback) rollback_worker "$target" ;;
+		*) die "未知任务：$action" ;;
+	esac
+	rc=$?
+	[ "$rc" -eq 0 ] || exit "$rc"
+	JOB_DONE=1
+	rm -rf "$WORK_DIR"
+	write_job_state success "$JOB_ACTION" "$JOB_TARGET" "$$" "$JOB_STARTED" "$(now)" 0 "完成"
+	return 0
+}
+
+cmd_start() {
+	local action="$1" target="$2" t0 pid
+	ensure_run_dir
+	reap_stale_job
+	if ! mkdir "$JOB_LOCK" 2>/dev/null; then
+		printf '{"started":false,"error":"已有任务在运行"}\n'
+		return 0
+	fi
+	: > "$JOB_LOG" 2>/dev/null
+	t0="$(now)"
+	write_job_state running "$action" "$target" 0 "$t0" 0 "" ""
+	DAEUP_JOB_STARTED="$t0" DAEUP_LOG_FILE="$JOB_LOG" \
+		"$0" _worker "$action" "$target" </dev/null >/dev/null 2>&1 &
+	pid=$!
+	printf '{"started":true,"pid":%s}\n' "$pid"
+	return 0
+}
+
+cmd_bg_worker() {
+	JOB_ACTION="$1"
+	JOB_TARGET="$2"
+	JOB_STARTED="${DAEUP_JOB_STARTED:-$(now)}"
+	[ -n "${DAEUP_LOG_FILE:-}" ] || DAEUP_LOG_FILE="$JOB_LOG"
+	export DAEUP_LOG_FILE
+	ensure_run_dir
+	JOB_DONE=0
+	FAIL_MSG=""
+	write_job_state running "$JOB_ACTION" "$JOB_TARGET" "$$" "$JOB_STARTED" 0 "" ""
+	trap cleanup_worker EXIT
+	trap 'exit 1' INT TERM HUP
+	worker_main "$JOB_ACTION" "$JOB_TARGET"
+}
+
+cmd_foreground() {
+	local action="$1" target="$2"
+	ensure_run_dir
+	reap_stale_job
+	if ! mkdir "$JOB_LOCK" 2>/dev/null; then
+		echo "已有任务在运行" >&2
+		return 1
+	fi
+	: > "$JOB_LOG" 2>/dev/null
+	JOB_ACTION="$action"
+	JOB_TARGET="$target"
+	JOB_STARTED="$(now)"
+	JOB_DONE=0
+	FAIL_MSG=""
+	DAEUP_LOG_FILE="$JOB_LOG"
+	export DAEUP_LOG_FILE
+	write_job_state running "$action" "$target" "$$" "$JOB_STARTED" 0 "" ""
+	trap cleanup_worker EXIT
+	trap 'exit 1' INT TERM HUP
+	worker_main "$action" "$target"
+}
+
+case "${1:-}" in
+	status)
+		status_cmd
+		;;
+	check)
+		check_cmd
+		;;
+	update | rollback)
+		case "${2:-both}" in
+			honk | dae | both) ;;
+			*)
+				echo "无效目标：${2:-}（应为 honk / dae / both）" >&2
+				exit 2
+				;;
+		esac
+		cmd_foreground "$1" "${2:-both}"
+		;;
+	start)
+		case "${2:-}" in
+			update | rollback) ;;
+			*)
+				printf '{"started":false,"error":"无效任务"}\n'
+				exit 0
+				;;
+		esac
+		case "${3:-}" in
+			honk | dae | both) ;;
+			*)
+				printf '{"started":false,"error":"无效目标"}\n'
+				exit 0
+				;;
+		esac
+		cmd_start "$2" "$3"
+		;;
+	_worker)
+		cmd_bg_worker "${2:-}" "${3:-}"
+		;;
+	*)
+		echo "用法：$0 status|check|update [honk|dae|both]|rollback [honk|dae|both]" >&2
+		exit 2
+		;;
+esac

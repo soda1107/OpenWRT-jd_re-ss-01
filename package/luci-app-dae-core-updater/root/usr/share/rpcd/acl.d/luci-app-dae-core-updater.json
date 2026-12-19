@@ -1,0 +1,22 @@
+{
+	"luci-app-dae-core-updater": {
+		"description": "Grant access to the DAE Universe core updater",
+		"read": {
+			"ubus": {
+				"luci.dae-core-updater": [ "status", "check" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.dae-core-updater": [
+					"update_honk",
+					"update_dae",
+					"update_all",
+					"rollback_honk",
+					"rollback_dae",
+					"rollback_all"
+				]
+			}
+		}
+	}
+}

@@ -135,6 +135,9 @@ rm -rf ../feeds/packages/net/v2ray-geodata ./feeds/packages/net/v2ray-geodata \
 # feeds 的 dae 与 kdae 同名，谁生效看扫描顺序
 rm -rf ../feeds/packages/net/dae ./feeds/packages/net/dae ./feeds/packages/dae
 cp -r "$WORKSPACE/package/v2ray-geodata" ./
+rm -rf ./luci-app-dae-core-updater
+cp -r "$WORKSPACE/package/luci-app-dae-core-updater" ./ ||
+	{ echo "::error::本地插件 luci-app-dae-core-updater 复制失败"; exit 1; }
 
 if [ -d ./luci-app-daeuniverse ]; then
 	LOCK_FILE="$LOCK_FILE" "$WORKSPACE/Scripts/Cores.sh" prebuilt ./luci-app-daeuniverse ||

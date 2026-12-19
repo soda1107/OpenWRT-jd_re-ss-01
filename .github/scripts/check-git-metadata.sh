@@ -10,6 +10,8 @@ ENTRIES=(
 	Scripts/Packages.sh Scripts/Settings.sh
 	files/etc/hotplug.d/iface/99-honk-lan-route
 	files/etc/init.d/daeuniverse-cgroup files/etc/uci-defaults/99-ppe-offload
+	package/luci-app-dae-core-updater/root/usr/libexec/dae-core-updater
+	package/luci-app-dae-core-updater/root/usr/libexec/rpcd/luci.dae-core-updater
 )
 
 check() {

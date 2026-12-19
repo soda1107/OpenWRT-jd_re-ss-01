@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+
+SELF=/usr/libexec/dae-core-updater
+
+case "$1" in
+list)
+	printf '%s\n' '{"status":{},"check":{},"update_honk":{},"update_dae":{},"update_all":{},"rollback_honk":{},"rollback_dae":{},"rollback_all":{}}'
+	;;
+call)
+	case "$2" in
+		status | check)
+			exec "$SELF" "$2"
+			;;
+		update_honk)
+			exec "$SELF" start update honk
+			;;
+		update_dae)
+			exec "$SELF" start update dae
+			;;
+		update_all)
+			exec "$SELF" start update both
+			;;
+		rollback_honk)
+			exec "$SELF" start rollback honk
+			;;
+		rollback_dae)
+			exec "$SELF" start rollback dae
+			;;
+		rollback_all)
+			exec "$SELF" start rollback both
+			;;
+		*)
+			exit 1
+			;;
+	esac
+	;;
+*)
+	exit 1
+	;;
+esac

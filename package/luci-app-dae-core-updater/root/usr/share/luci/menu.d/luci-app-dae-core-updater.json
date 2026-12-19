@@ -1,0 +1,13 @@
+{
+	"admin/services/dae-core-updater": {
+		"title": "DAE 核心更新",
+		"order": 8,
+		"action": {
+			"type": "view",
+			"path": "dae-core-updater/updater"
+		},
+		"depends": {
+			"acl": [ "luci-app-dae-core-updater" ]
+		}
+	}
+}

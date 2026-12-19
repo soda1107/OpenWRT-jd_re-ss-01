@@ -1,6 +1,7 @@
 #科学插件调整
 #CONFIG_PACKAGE_luci-app-homeproxy=y
 CONFIG_PACKAGE_luci-app-daeuniverse=y
+CONFIG_PACKAGE_luci-app-dae-core-updater=y
 CONFIG_DAEU_WITH_DAE=y
 CONFIG_DAEU_WITH_HONK=y
 CONFIG_PACKAGE_honk=y

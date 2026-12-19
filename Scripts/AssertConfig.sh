@@ -17,6 +17,7 @@ REQUIRED="
 CONFIG_PACKAGE_dae
 CONFIG_PACKAGE_honk
 CONFIG_PACKAGE_luci-app-daeuniverse
+CONFIG_PACKAGE_luci-app-dae-core-updater
 CONFIG_PACKAGE_luci-theme-$THEME
 CONFIG_PACKAGE_luci-theme-footstrap
 CONFIG_PACKAGE_luci-app-tailscale
@@ -79,6 +80,17 @@ fi
 DAE_MK="package/luci-app-daeuniverse/dae/Makefile"
 grep -q 'olicesx/dae' "$DAE_MK" 2>/dev/null && ok "dae = kdae" ||
 	bad "找不到 kdae 的 dae 包（$DAE_MK 不含 olicesx/dae）"
+
+UPD_ROOT="package/luci-app-dae-core-updater/root"
+if [ -x "$UPD_ROOT/usr/libexec/dae-core-updater" ] &&
+	[ -x "$UPD_ROOT/usr/libexec/rpcd/luci.dae-core-updater" ] &&
+	[ -f "$UPD_ROOT/usr/share/luci/menu.d/luci-app-dae-core-updater.json" ] &&
+	[ -f "$UPD_ROOT/usr/share/rpcd/acl.d/luci-app-dae-core-updater.json" ] &&
+	[ -f "$UPD_ROOT/www/luci-static/resources/view/dae-core-updater/updater.js" ]; then
+	ok "核心更新插件文件齐全"
+else
+	bad "package/luci-app-dae-core-updater 缺失文件 —— Packages.sh 没把插件同步进构建树"
+fi
 
 [ "$fail" -eq 0 ] || { echo "::error::配置断言失败（$fail 项），中止构建以免产出缺功能的固件"; exit 1; }
 echo "配置断言通过"
