@@ -24,6 +24,12 @@ CONFIG_PACKAGE_luci-app-tailscale
 CONFIG_PACKAGE_tailscale
 CONFIG_PACKAGE_v2ray-geoip
 CONFIG_PACKAGE_v2ray-geosite
+CONFIG_PACKAGE_clash-rs
+CONFIG_PACKAGE_nikki-rs
+CONFIG_PACKAGE_luci-app-nikki-rs
+CONFIG_PACKAGE_luci-i18n-nikki-rs-zh-cn
+CONFIG_PACKAGE_yq
+CONFIG_PACKAGE_kmod-dummy
 CONFIG_DAEU_WITH_DAE
 CONFIG_DAEU_WITH_HONK
 CONFIG_HONK_USE_KERNEL_BTF
@@ -80,6 +86,15 @@ fi
 DAE_MK="package/luci-app-daeuniverse/dae/Makefile"
 grep -q 'olicesx/dae' "$DAE_MK" 2>/dev/null && ok "dae = kdae" ||
 	bad "找不到 kdae 的 dae 包（$DAE_MK 不含 olicesx/dae）"
+
+NIKKI_RS_DIR="package/OpenWrt-nikki-rs"
+if [ -f "$NIKKI_RS_DIR/clash-rs/Makefile" ] &&
+	[ -f "$NIKKI_RS_DIR/nikki-rs/Makefile" ] &&
+	[ -f "$NIKKI_RS_DIR/luci-app-nikki-rs/Makefile" ]; then
+	ok "Nikki RS 包源已就位"
+else
+	bad "package/OpenWrt-nikki-rs 缺失 —— Packages.sh 没克隆 CHKayanami/OpenWrt-nikki-rs"
+fi
 
 UPD_ROOT="package/luci-app-dae-core-updater/root"
 if [ -x "$UPD_ROOT/usr/libexec/dae-core-updater" ] &&
