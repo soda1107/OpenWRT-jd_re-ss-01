@@ -1,6 +1,6 @@
 {
 	"admin/services/dae-core-updater": {
-		"title": "DAE 核心更新",
+		"title": "核心更新",
 		"order": 8,
 		"action": {
 			"type": "view",

@@ -1,6 +1,6 @@
 {
 	"luci-app-dae-core-updater": {
-		"description": "Grant access to the DAE Universe core updater",
+		"description": "Grant access to the DAE Universe / nikki-rs core updater",
 		"read": {
 			"ubus": {
 				"luci.dae-core-updater": [ "status", "check" ]
@@ -11,9 +11,11 @@
 				"luci.dae-core-updater": [
 					"update_honk",
 					"update_dae",
+					"update_clash",
 					"update_all",
 					"rollback_honk",
 					"rollback_dae",
+					"rollback_clash",
 					"rollback_all"
 				]
 			}
