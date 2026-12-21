@@ -24,7 +24,7 @@ define Package/luci-app-nikki-concord
   DEPENDS:=+luci-base +rpcd-mod-ucode +ucode-mod-uci +ca-bundle +curl +yq \
 	+busybox +ip-full +jsonfilter +firewall4 +nftables-json \
 	+kmod-inet-diag +kmod-nft-socket +kmod-nft-tproxy +kmod-tun +kmod-dummy \
-	+libstdcpp6 +libgcc1
+	+libstdcpp +libgcc
 endef
 
 define Package/luci-app-nikki-concord/description

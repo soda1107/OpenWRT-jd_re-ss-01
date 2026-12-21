@@ -10,7 +10,7 @@ PKG_LICENSE:=MIT
 LUCI_TITLE:=LuCI support for updating DAE Universe / nikki-concord core binaries
 LUCI_DESCRIPTION:=Download, verify and install honk-core, dae and concord binaries from upstream releases without rebuilding the firmware.
 LUCI_PKGARCH:=all
-LUCI_DEPENDS:=+luci-base +rpcd +curl +ca-bundle +jsonfilter +apk-openssl +libstdcpp6 +libgcc1
+LUCI_DEPENDS:=+luci-base +rpcd +curl +ca-bundle +jsonfilter +apk-openssl +libstdcpp +libgcc
 
 include $(TOPDIR)/feeds/luci/luci.mk
 
