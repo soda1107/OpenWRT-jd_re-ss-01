@@ -5,7 +5,7 @@ SELF=/usr/libexec/dae-core-updater
 
 case "$1" in
 list)
-	printf '%s\n' '{"status":{},"check":{},"update_honk":{},"update_dae":{},"update_clash":{},"update_all":{},"rollback_honk":{},"rollback_dae":{},"rollback_clash":{},"rollback_all":{}}'
+	printf '%s\n' '{"status":{},"check":{},"update_honk":{},"update_dae":{},"update_concord":{},"update_clash":{},"update_all":{},"rollback_honk":{},"rollback_dae":{},"rollback_concord":{},"rollback_clash":{},"rollback_all":{}}'
 	;;
 call)
 	case "$2" in
@@ -18,8 +18,8 @@ call)
 		update_dae)
 			exec "$SELF" start update dae
 			;;
-		update_clash)
-			exec "$SELF" start update clash
+		update_concord | update_clash)
+			exec "$SELF" start update concord
 			;;
 		update_all)
 			exec "$SELF" start update all
@@ -30,8 +30,8 @@ call)
 		rollback_dae)
 			exec "$SELF" start rollback dae
 			;;
-		rollback_clash)
-			exec "$SELF" start rollback clash
+		rollback_concord | rollback_clash)
+			exec "$SELF" start rollback concord
 			;;
 		rollback_all)
 			exec "$SELF" start rollback all

@@ -10,11 +10,11 @@ var callCheck = rpc.declare({ object: 'luci.dae-core-updater', method: 'check', 
 var callActions = {
 	update_honk: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_honk', expect: {} }),
 	update_dae: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_dae', expect: {} }),
-	update_clash: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_clash', expect: {} }),
+	update_concord: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_concord', expect: {} }),
 	update_all: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_all', expect: {} }),
 	rollback_honk: rpc.declare({ object: 'luci.dae-core-updater', method: 'rollback_honk', expect: {} }),
 	rollback_dae: rpc.declare({ object: 'luci.dae-core-updater', method: 'rollback_dae', expect: {} }),
-	rollback_clash: rpc.declare({ object: 'luci.dae-core-updater', method: 'rollback_clash', expect: {} })
+	rollback_concord: rpc.declare({ object: 'luci.dae-core-updater', method: 'rollback_concord', expect: {} })
 };
 
 function stateText(state) {
@@ -38,19 +38,21 @@ function coreLabel(core) {
 	switch (core) {
 	case 'honk': return 'honk-core';
 	case 'dae': return 'dae';
-	case 'clash': return 'clash-rs';
+	case 'concord': return 'concord';
+	case 'clash': return 'concord';
 	case 'both': return 'honk-core、dae';
-	case 'all': return 'honk-core、dae、clash-rs';
+	case 'all': return 'honk-core、dae、concord';
 	default: return core || '';
 	}
 }
 
-function clashRelationText(relation) {
+function concordRelationText(relation) {
 	switch (relation) {
 	case 'same': return '已是最新';
 	case 'newer': return '可更新';
 	case 'older': return '本地较新（更新将回退到 release）';
 	case 'unknown': return '可安装';
+	case 'different': return '同版本但二进制不一致，可重装';
 	default: return '—';
 	}
 }
@@ -82,10 +84,10 @@ return view.extend({
 			nikki: E('td', { 'class': 'td' }, '—'),
 			honk: E('td', { 'class': 'td' }, '—'),
 			dae: E('td', { 'class': 'td' }, '—'),
-			clash: E('td', { 'class': 'td' }, '—'),
+			concord: E('td', { 'class': 'td' }, '—'),
 			honk_backup: E('td', { 'class': 'td' }, '—'),
 			dae_backup: E('td', { 'class': 'td' }, '—'),
-			clash_backup: E('td', { 'class': 'td' }, '—')
+			concord_backup: E('td', { 'class': 'td' }, '—')
 		};
 		this._statusCells = statusCells;
 
@@ -96,11 +98,11 @@ return view.extend({
 			check: E('button', { 'class': 'btn cbi-button cbi-button-action', 'click': function(ev) { ev.preventDefault(); self.doCheck(true); } }, '检查更新'),
 			update_honk: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'honk'); } }, '更新 honk'),
 			update_dae: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'dae'); } }, '更新 dae'),
-			update_clash: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'clash'); } }, '更新 clash-rs'),
+			update_concord: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'concord'); } }, '更新 concord'),
 			update_all: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'all'); } }, '全部更新'),
 			rollback_honk: E('button', { 'class': 'btn cbi-button cbi-button-reset', 'click': function(ev) { ev.preventDefault(); self.startAction('rollback', 'honk'); } }, '回滚 honk'),
 			rollback_dae: E('button', { 'class': 'btn cbi-button cbi-button-reset', 'click': function(ev) { ev.preventDefault(); self.startAction('rollback', 'dae'); } }, '回滚 dae'),
-			rollback_clash: E('button', { 'class': 'btn cbi-button cbi-button-reset', 'click': function(ev) { ev.preventDefault(); self.startAction('rollback', 'clash'); } }, '回滚 clash-rs')
+			rollback_concord: E('button', { 'class': 'btn cbi-button cbi-button-reset', 'click': function(ev) { ev.preventDefault(); self.startAction('rollback', 'concord'); } }, '回滚 concord')
 		};
 		this._buttons = buttons;
 
@@ -116,8 +118,8 @@ return view.extend({
 			E('h2', {}, '代理核心更新'),
 			E('div', { 'class': 'cbi-map-descr' },
 				'从上游 release 下载并校验 honk-core / dae（QiuSimons/luci-app-daeuniverse）与 ' +
-				'clash-rs（CHKayanami/clash-rs，按当前变体 minimal / standard 下载 aarch64 musl 预编译包）二进制，直接替换本机核心，不需要重编固件。' +
-				'这里只更新核心二进制，不会替换 luci-app-daeuniverse、nikki-rs 与 init 脚本（保留本机 DNS 补丁）。'),
+				'concord（concord-net/concord，aarch64-unknown-linux-musl 预编译二进制）核心，直接替换本机核心，不需要重编固件。' +
+				'这里只替换二进制与 core-revision/core-version，不会替换 luci-app-daeuniverse、luci-app-nikki-concord 与脚本（保留本机 DNS 补丁）。'),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '当前状态'),
@@ -129,7 +131,7 @@ return view.extend({
 						E('td', { 'class': 'td' }, 'luci-app-daeuniverse（固件）'), statusCells.luci
 					]),
 					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, 'nikki-rs（固件）'), statusCells.nikki
+						E('td', { 'class': 'td' }, 'luci-app-nikki-concord（固件）'), statusCells.nikki
 					]),
 					E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td' }, 'honk-core 当前 commit'), statusCells.honk
@@ -138,7 +140,7 @@ return view.extend({
 						E('td', { 'class': 'td' }, 'dae 当前 commit'), statusCells.dae
 					]),
 					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, 'clash-rs 当前版本'), statusCells.clash
+						E('td', { 'class': 'td' }, 'concord 当前版本'), statusCells.concord
 					]),
 					E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td' }, 'honk-core 可回滚版本'), statusCells.honk_backup
@@ -147,7 +149,7 @@ return view.extend({
 						E('td', { 'class': 'td' }, 'dae 可回滚版本'), statusCells.dae_backup
 					]),
 					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, 'clash-rs 可回滚版本'), statusCells.clash_backup
+						E('td', { 'class': 'td' }, 'concord 可回滚版本'), statusCells.concord_backup
 					])
 				])
 			]),
@@ -159,16 +161,17 @@ return view.extend({
 					buttons.check, ' ',
 					buttons.update_honk, ' ',
 					buttons.update_dae, ' ',
-					buttons.update_clash, ' ',
+					buttons.update_concord, ' ',
 					buttons.update_all, ' ',
 					buttons.rollback_honk, ' ',
 					buttons.rollback_dae, ' ',
-					buttons.rollback_clash
+					buttons.rollback_concord
 				]),
 				E('div', { 'class': 'cbi-map-descr', 'style': 'margin-top: .75em' },
 					'daeuniverse 组的版本门要求本机 luci-app-daeuniverse 与对应 release 中的版本一致，更新时还会比对 release 的 init 脚本；' +
-					'clash-rs 直接取 CHKayanami/clash-rs release 的预编译二进制（保持当前 minimal / standard 变体），不做固件版本门。' +
-					'更新当前活跃核心会重启 daeuniverse 服务，更新 clash-rs 会重启正在运行的 nikki-rs 服务，代理/DNS 会短暂中断；启动自检失败会自动回滚。')
+					'concord 直接取 concord-net/concord release 的 aarch64-unknown-linux-musl 预编译二进制（无变体），不做固件版本门；' +
+					'更新时会同步 core-revision/core-version，并先校验 core.sh 所需的 OpenWrt 补丁标记，不含补丁的官方二进制会被拒绝。' +
+					'更新当前活跃核心会重启 daeuniverse 服务，更新 concord 会重启正在运行的 nikkic 服务，代理/DNS 会短暂中断；启动自检失败会自动回滚。')
 			]),
 
 			E('div', { 'class': 'cbi-section' }, [
@@ -199,16 +202,16 @@ return view.extend({
 
 		var cells = this._statusCells;
 		var cores = res.cores || {};
-		var h = cores.honk || {}, d = cores.dae || {}, c = cores.clash || {};
+		var h = cores.honk || {}, d = cores.dae || {}, c = cores.concord || {};
 		cells.active.textContent = res.active_core || '—';
 		cells.luci.textContent = res.installed_luci || '未知';
 		cells.nikki.textContent = res.installed_nikki || '未知';
 		cells.honk.textContent = h.commit || '未知';
 		cells.dae.textContent = d.commit || '未知';
-		cells.clash.textContent = c.version ? (c.version + (c.variant ? '（' + c.variant + '）' : '')) : '未检测到';
+		cells.concord.textContent = c.version || '未检测到';
 		cells.honk_backup.textContent = h.backup_commit || '无';
 		cells.dae_backup.textContent = d.backup_commit || '无';
-		cells.clash_backup.textContent = c.backup_version || '无';
+		cells.concord_backup.textContent = c.backup_version || '无';
 
 		var job = res.job || {};
 		var state = job.state || 'idle';
@@ -251,31 +254,28 @@ return view.extend({
 		var b = this._buttons;
 
 		var dae = chk.daeuniverse || {};
-		var clash = chk.clash || {};
+		var concord = chk.concord || {};
 		var daeOk = !!(chk.ok && dae.ok);
-		var clashOk = !!(chk.ok && clash.ok);
+		var concordOk = !!(chk.ok && concord.ok);
 		var dlatest = dae.latest || {};
 		var honkUpd = !!(dlatest.honk && dlatest.honk.update);
 		var daeUpd = !!(dlatest.dae && dlatest.dae.update);
-		var clashUpd = !!(clash.latest && clash.latest.update);
+		var concordUpd = !!(concord.latest && concord.latest.update);
 		var daeGate = daeOk && !!dae.core_only;
-		var clashGate = clashOk && !!clash.core_only;
+		var concordGate = concordOk && !!concord.core_only;
 
 		b.check.disabled = this._checking;
 		b.update_honk.disabled = busy || !daeGate || !honkUpd;
 		b.update_dae.disabled = busy || !daeGate || !daeUpd;
-		b.update_clash.disabled = busy || !clashGate || !clashUpd;
+		b.update_concord.disabled = busy || !concordGate || !concordUpd;
 
-		var daeBlocked = daeOk && !dae.core_only && (honkUpd || daeUpd);
-		var clashBlocked = clashOk && !clash.core_only && clashUpd;
-		var daeCan = daeGate && (honkUpd || daeUpd);
-		var clashCan = clashGate && clashUpd;
-		b.update_all.disabled = busy || !daeOk || !clashOk ||
-			daeBlocked || clashBlocked || !(daeCan || clashCan);
+		var daePending = honkUpd || daeUpd;
+		b.update_all.disabled = busy || !daeOk || !concordOk || !concordGate ||
+			(daePending && !daeGate) || !((daeGate && daePending) || concordUpd);
 
 		b.rollback_honk.disabled = busy || !(cores.honk && cores.honk.backup_commit);
 		b.rollback_dae.disabled = busy || !(cores.dae && cores.dae.backup_commit);
-		b.rollback_clash.disabled = busy || !(cores.clash && cores.clash.backup_version);
+		b.rollback_concord.disabled = busy || !(cores.concord && cores.concord.backup_version);
 	},
 
 	renderDaeuniverseCheck: function(dae) {
@@ -321,15 +321,15 @@ return view.extend({
 		return E('div', {}, nodes);
 	},
 
-	renderClashCheck: function(clash) {
-		var nodes = [E('h4', { 'style': 'margin: 1em 0 .5em' }, 'nikki-rs（clash-rs）')];
-		if (!clash || !clash.ok) {
+	renderConcordCheck: function(concord) {
+		var nodes = [E('h4', { 'style': 'margin: 1em 0 .5em' }, 'luci-app-nikki-concord（concord）')];
+		if (!concord || !concord.ok) {
 			nodes.push(E('div', { 'class': 'alert-message danger' },
-				'检查 clash-rs 更新失败：' + ((clash && clash.error) || '未知错误')));
+				'检查 concord 更新失败：' + ((concord && concord.error) || '未知错误')));
 			return E('div', {}, nodes);
 		}
-		var latest = clash.latest || {};
-		var installed = clash.installed || {};
+		var latest = concord.latest || {};
+		var installed = concord.installed || {};
 		var rows = [
 			E('tr', { 'class': 'tr' }, [
 				E('th', { 'class': 'th' }, '核心'),
@@ -338,24 +338,26 @@ return view.extend({
 				E('th', { 'class': 'th' }, '说明')
 			]),
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, 'clash-rs'),
-				E('td', { 'class': 'td' }, installed.clash || '未检测到'),
-				E('td', { 'class': 'td' }, latest.version ? (latest.version + (latest.variant ? '（' + latest.variant + '）' : '')) : '未知'),
-				E('td', { 'class': 'td' }, clashRelationText(latest.relation))
+				E('td', { 'class': 'td' }, 'concord'),
+				E('td', { 'class': 'td' }, installed.concord || '未检测到'),
+				E('td', { 'class': 'td' }, latest.version ? (latest.version + (latest.product_version && latest.product_version !== latest.version ? '（上游 ' + latest.product_version + '）' : '')) : '未知'),
+				E('td', { 'class': 'td' }, concordRelationText(latest.relation))
 			])
 		];
 		nodes.push(E('p', {}, [
 			E('strong', {}, '最新 release：'),
-			clash.release_url ? E('a', { 'href': clash.release_url, 'target': '_blank', 'rel': 'noopener noreferrer' }, clash.tag || '未知') : (clash.tag || '未知'),
-			'（发布时间 ' + (clash.published_at || '未知') + '）'
+			concord.release_url ? E('a', { 'href': concord.release_url, 'target': '_blank', 'rel': 'noopener noreferrer' }, concord.tag || '未知') : (concord.tag || '未知'),
+			'（发布时间 ' + (concord.published_at || '未知') + '）'
 		]));
 		nodes.push(E('table', { 'class': 'table' }, rows));
-		if (!clash.core_only) {
+		if (!concord.core_only) {
 			nodes.push(E('div', { 'class': 'alert-message warning' },
-				'版本门未通过：' + (clash.gate_message || '无法更新')));
+				'无法更新：' + (concord.gate_message || '缺少 nikki-concord 环境')));
 		} else {
 			nodes.push(E('div', { 'class': 'alert-message info' },
-				clash.gate_message || ('直接来自 ' + (clash.release_url || 'clash-rs release') + ' 的预编译二进制')));
+				concord.gate_message || ('直接来自 ' + (concord.release_url || 'concord release') + ' 的预编译二进制')));
+			if (concord.message)
+				nodes.push(E('div', { 'class': 'cbi-map-descr' }, '状态：' + concord.message));
 		}
 		return E('div', {}, nodes);
 	},
@@ -376,7 +378,7 @@ return view.extend({
 		}
 		dom.content(this._checkArea, [
 			this.renderDaeuniverseCheck(chk.daeuniverse || {}),
-			this.renderClashCheck(chk.clash || {})
+			this.renderConcordCheck(chk.concord || {})
 		]);
 	},
 
@@ -417,11 +419,11 @@ return view.extend({
 			ui.addNotification(null, E('p', {}, '已有任务在运行，请等待结束。'), 'warning');
 			return;
 		}
-		var labels = { honk: 'honk-core', dae: 'dae', clash: 'clash-rs', all: 'honk-core、dae 与 clash-rs' };
+		var labels = { honk: 'honk-core', dae: 'dae', concord: 'concord', all: 'honk-core、dae 与 concord' };
 		var active = st.active_core || 'honk';
 		var chk = this._check || {};
-		var clashChk = chk.clash || {};
-		var clashLatest = clashChk.latest || {};
+		var concordChk = chk.concord || {};
+		var concordLatest = concordChk.latest || {};
 		var msg;
 		if (action === 'update') {
 			msg = '确定从上游最新 release 更新 ' + labels[target] + ' 核心？';
@@ -429,12 +431,13 @@ return view.extend({
 			if (target === 'all' || target === active) {
 				warn.push('更新当前活跃核心（' + active + '）会重启 daeuniverse 服务，代理/DNS 将短暂中断；启动自检失败会自动回滚。');
 			}
-			if (target === 'clash' || target === 'all') {
-				var cv = clashLatest.variant || (clashChk.installed || {}).variant || 'minimal';
-				warn.push('将从 CHKayanami/clash-rs 更新 clash-rs 的 ' + cv + ' 变体；更新会重启正在运行的 nikki-rs 服务，代理将短暂中断；启动自检失败会自动回滚。');
-				if (clashLatest.relation === 'older') {
-					warn.push('注意：本机 clash-rs ' + ((clashChk.installed || {}).clash || '?') +
-						' 高于 release 的 ' + (clashLatest.version || '?') + '，此操作会回退到 release 版本。');
+			if (target === 'concord' || target === 'all') {
+				warn.push('将从 concord-net/concord 更新 concord 到 ' + (concordLatest.version || '上游最新') +
+					'（替换 /usr/libexec/nikkic/concord 并同步 core-revision/core-version）；更新会重启正在运行的 nikkic 服务，代理将短暂中断；启动自检失败会自动回滚。');
+				warn.push('会先校验上游二进制是否包含 nikki-concord 所需的 OpenWrt 补丁；官方 concord 发布不含补丁时会被拒绝，不会改动现有核心。');
+				if (concordLatest.relation === 'older') {
+					warn.push('注意：本机 concord ' + ((concordChk.installed || {}).concord || '?') +
+						' 高于 release 的 ' + (concordLatest.version || '?') + '，此操作会回退到 release 版本。');
 				}
 			}
 			if (warn.length)
@@ -443,8 +446,8 @@ return view.extend({
 			msg = '确定将 ' + labels[target] + ' 核心回滚到备份版本？';
 			if (target === 'all' || target === active)
 				msg += '\n\n回滚当前活跃核心会重启 daeuniverse 服务。';
-			if (target === 'clash' || target === 'all')
-				msg += '\n回滚 clash-rs 会重启正在运行的 nikki-rs 服务。';
+			if (target === 'concord' || target === 'all')
+				msg += '\n回滚 concord 会重启正在运行的 nikkic 服务（没有备份时恢复固件自带的 concord.gz 核心）。';
 		}
 		if (!window.confirm(msg))
 			return;

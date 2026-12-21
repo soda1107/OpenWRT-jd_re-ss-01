@@ -9,7 +9,7 @@ export GIT_TERMINAL_PROMPT=0
 WORKSPACE="${GITHUB_WORKSPACE:-$(dirname "$(dirname "$(realpath "$0")")")}"
 LOCK_FILE="$WORKSPACE/packages.lock"
 
-REQUIRED_PKGS="argon luci-app-daeuniverse nikki-rs"
+REQUIRED_PKGS="argon luci-app-daeuniverse"
 
 CLONE_FAILED=0
 CLONE_WARNED=0
@@ -100,8 +100,6 @@ if [ -d ./luci-theme-footstrap/luci-theme-footstrap ]; then
 fi
 
 UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
-UPDATE_PACKAGE "nikki" "nikkinikki-org/OpenWrt-nikki" "main"
-UPDATE_PACKAGE "nikki-rs" "CHKayanami/OpenWrt-nikki-rs" "main"
 UPDATE_PACKAGE "openclash" "vernesong/OpenClash" "dev" "pkg"
 UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "main" "pkg"
 UPDATE_PACKAGE "passwall2" "Openwrt-Passwall/openwrt-passwall2" "main" "pkg"
@@ -136,6 +134,9 @@ rm -rf ../feeds/packages/net/v2ray-geodata ./feeds/packages/net/v2ray-geodata \
 # feeds 的 dae 与 kdae 同名，谁生效看扫描顺序
 rm -rf ../feeds/packages/net/dae ./feeds/packages/net/dae ./feeds/packages/dae
 cp -r "$WORKSPACE/package/v2ray-geodata" ./
+rm -rf ./luci-app-nikki-concord
+cp -r "$WORKSPACE/package/luci-app-nikki-concord" ./ ||
+	{ echo "::error::本地插件 luci-app-nikki-concord 复制失败"; exit 1; }
 rm -rf ./luci-app-dae-core-updater
 cp -r "$WORKSPACE/package/luci-app-dae-core-updater" ./ ||
 	{ echo "::error::本地插件 luci-app-dae-core-updater 复制失败"; exit 1; }

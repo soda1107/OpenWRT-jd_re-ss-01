@@ -1,25 +1,30 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# 只替换 honk-core / dae / clash-rs 二进制；luci-app-daeuniverse、nikki-rs 与 init 脚本留在固件里。
+# 只替换 honk-core / dae / concord 二进制；luci-app-daeuniverse、luci-app-nikki-concord 与脚本留在固件里。
 
 API_URL="${DAEUP_API_URL:-https://api.github.com/repos/QiuSimons/luci-app-daeuniverse/releases/latest}"
-CLASH_API_URL="${DAEUP_CLASH_API_URL:-https://api.github.com/repos/CHKayanami/clash-rs/releases/latest}"
-CLASH_REPO="${DAEUP_CLASH_REPO:-CHKayanami/clash-rs}"
-CLASH_TARGET="${DAEUP_CLASH_TARGET:-aarch64-unknown-linux-musl}"
+CONCORD_API_URL="${DAEUP_CONCORD_API_URL:-https://api.github.com/repos/concord-net/concord/releases/latest}"
+CONCORD_REPO="${DAEUP_CONCORD_REPO:-concord-net/concord}"
+CONCORD_TARGET="${DAEUP_CONCORD_TARGET:-aarch64-unknown-linux-musl}"
+CONCORD_CORE_DIR="${DAEUP_CONCORD_CORE_DIR:-/usr/libexec/nikkic}"
+CONCORD_BIN="$CONCORD_CORE_DIR/concord"
+CONCORD_REVISION_FILE="$CONCORD_CORE_DIR/core-revision"
+CONCORD_VERSION_FILE="$CONCORD_CORE_DIR/core-version"
+NIKKI_PACKAGE="${DAEUP_NIKKI_PACKAGE:-luci-app-nikki-concord}"
 BIN_DIR="${DAEUP_BIN_DIR:-/usr/bin}"
 STATE_DIR="${DAEUP_STATE_DIR:-/usr/lib/dae-core-updater}"
 BACKUP_DIR="$STATE_DIR/backup"
 RUN_DIR="${DAEUP_RUN_DIR:-/tmp/dae-core-updater}"
 INIT_SCRIPT="${DAEUP_INIT_SCRIPT:-/etc/init.d/daeuniverse}"
 SERVICE_SCRIPT="${DAEUP_SERVICE_SCRIPT:-/etc/init.d/daeuniverse}"
-CLASH_SERVICE_SCRIPT="${DAEUP_CLASH_SERVICE_SCRIPT:-/etc/init.d/nikki-rs}"
+CONCORD_SERVICE_SCRIPT="${DAEUP_CONCORD_SERVICE_SCRIPT:-/etc/init.d/nikkic}"
 JOB_STATE="$RUN_DIR/job.state"
 JOB_LOG="$RUN_DIR/job.log"
 JOB_LOCK="$RUN_DIR/job.lock"
 RELEASE_JSON="$RUN_DIR/release.json"
-CLASH_RELEASE_JSON="$RUN_DIR/clash-release.json"
+CONCORD_RELEASE_JSON="$RUN_DIR/concord-release.json"
 
-# 下载 + 解包 + 备份旧二进制（honk/dae/clash-rs）的峰值约 235MB，再加余量
+# 下载 + 备份旧二进制（honk/dae/concord）的峰值约 190MB，再加余量
 MIN_FREE_KB=300000
 
 now() { date +%s; }
@@ -68,21 +73,28 @@ ensure_state_dir() {
 core_bin() {
 	case "$1" in
 		dae) printf 'dae\n' ;;
-		clash) printf 'clash-rs\n' ;;
+		concord) printf 'concord\n' ;;
 		*) printf 'honk-core\n' ;;
+	esac
+}
+
+core_path() {
+	case "$1" in
+		concord) printf '%s\n' "$CONCORD_BIN" ;;
+		*) printf '%s/%s\n' "$BIN_DIR" "$(core_bin "$1")" ;;
 	esac
 }
 
 service_name() {
 	case "$1" in
-		clash) printf 'nikki-rs\n' ;;
+		concord) printf 'nikkic\n' ;;
 		*) printf 'daeuniverse\n' ;;
 	esac
 }
 
 service_script() {
 	case "$1" in
-		clash) printf '%s\n' "$CLASH_SERVICE_SCRIPT" ;;
+		concord) printf '%s\n' "$CONCORD_SERVICE_SCRIPT" ;;
 		*) printf '%s\n' "$SERVICE_SCRIPT" ;;
 	esac
 }
@@ -101,18 +113,15 @@ installed_luci() {
 		awk '$1 ~ /^luci-app-daeuniverse-[0-9]/ { sub(/^luci-app-daeuniverse-/, "", $1); print $1; exit }'
 }
 
-installed_nikki() {
+installed_concord_pkg() {
 	apk list --installed 2>/dev/null |
-		awk '$1 ~ /^nikki-rs-[0-9]/ { sub(/^nikki-rs-/, "", $1); print $1; exit }'
+		awk -v p="$NIKKI_PACKAGE" '$1 ~ ("^" p "-[0-9]") { sub("^" p "-", "", $1); print $1; exit }'
 }
 
 bin_version() {
-	local core="$1" bin="$2"
+	local bin="$2"
 	[ -x "$bin" ] || return 0
-	case "$core" in
-		clash) "$bin" -v 2>/dev/null | awk 'NR == 1 { print $2 }' ;;
-		*) "$bin" --version 2>/dev/null | awk 'NR == 1 { print $NF }' ;;
-	esac
+	"$bin" --version 2>/dev/null | awk 'NR == 1 { print $NF }'
 }
 
 read_honk_commit() {
@@ -125,34 +134,20 @@ read_dae_commit() {
 	bin_version dae "$BIN_DIR/dae" | grep -E '^[0-9a-f]{7,40}$'
 }
 
-clash_version_line() {
-	[ -x "$BIN_DIR/clash-rs" ] || return 0
-	"$BIN_DIR/clash-rs" -v 2>/dev/null | head -n 1
-}
-
-read_clash_version() {
-	local line
-	line="$(clash_version_line)"
-	[ -n "$line" ] || return 0
-	printf '%s\n' "$line" | awk '{ print $2 }' | grep -E '^[0-9][0-9A-Za-z.+-]*$'
-}
-
-# minimal / standard 变体；保持与当前已安装核心一致的变体（固件默认 minimal）
-read_clash_variant() {
-	local line
-	line="$(clash_version_line)"
-	if printf '%s' "$line" | grep -qi 'standard'; then
-		printf 'standard\n'
-	else
-		printf 'minimal\n'
+read_concord_version() {
+	local v=""
+	[ -f "$CONCORD_VERSION_FILE" ] && v="$(head -n 1 "$CONCORD_VERSION_FILE" 2>/dev/null | tr -d ' \t\r\n')"
+	if [ -z "$v" ] && [ -x "$CONCORD_BIN" ]; then
+		v="$("$CONCORD_BIN" --version </dev/null 2>/dev/null | head -n 1 | tr -d ' \t\r\n')"
 	fi
+	printf '%s' "$v" | grep -Eq '^[0-9][0-9A-Za-z.+-]*$' && printf '%s\n' "$v"
 }
 
 current_commit() {
 	case "$1" in
 		honk) read_honk_commit ;;
 		dae) read_dae_commit ;;
-		clash) read_clash_version ;;
+		concord) read_concord_version ;;
 	esac
 }
 
@@ -290,17 +285,16 @@ job_json() {
 
 status_cmd() {
 	ensure_run_dir
-	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","installed_nikki":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"},"clash":{"version":"%s","variant":"%s","backup_version":"%s"}},"job":%s}\n' \
+	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","installed_nikki":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"},"concord":{"version":"%s","backup_version":"%s"}},"job":%s}\n' \
 		"$(active_core)" \
 		"$(json_escape "$(installed_luci)")" \
-		"$(json_escape "$(installed_nikki)")" \
+		"$(json_escape "$(installed_concord_pkg)")" \
 		"$(json_escape "$(read_honk_commit)")" \
 		"$(json_escape "$(backup_commit honk-core)")" \
 		"$(json_escape "$(read_dae_commit)")" \
 		"$(json_escape "$(backup_commit dae)")" \
-		"$(json_escape "$(read_clash_version)")" \
-		"$(json_escape "$(read_clash_variant)")" \
-		"$(json_escape "$(backup_commit clash-rs)")" \
+		"$(json_escape "$(read_concord_version)")" \
+		"$(json_escape "$(backup_commit concord)")" \
 		"$(job_json)"
 }
 
@@ -323,8 +317,8 @@ fetch_release() {
 	fetch_json "$API_URL" "$RELEASE_JSON"
 }
 
-fetch_clash_release() {
-	fetch_json "$CLASH_API_URL" "$CLASH_RELEASE_JSON"
+fetch_concord_release() {
+	fetch_json "$CONCORD_API_URL" "$CONCORD_RELEASE_JSON"
 }
 
 parse_release() {
@@ -416,42 +410,64 @@ parse_release() {
 	return 0
 }
 
-# 解析 CHKayanami/clash-rs 最新 release，找出与变体匹配的 aarch64 musl 预编译包
-parse_clash_release() {
-	local json="$1" variant="$2" i an au ad asz ad_hash want_asset
+# 解析 concord-net/concord 最新 release；tag vX.Y.Z[+N] 对应资产版本 X.Y.Z[.N]
+parse_concord_release() {
+	local json="$1" t product build i an au ad asz want
 	[ -f "$json" ] || return 1
-	rel_clash_tag="$(jsonfilter -i "$json" -e '@.tag_name' 2>/dev/null)"
-	rel_clash_published="$(jsonfilter -i "$json" -e '@.published_at' 2>/dev/null)"
-	rel_clash_version="${rel_clash_tag#v}"
-	printf '%s' "$rel_clash_version" | grep -Eq '^[0-9][0-9A-Za-z.+-]*$' || return 1
+	rel_concord_tag="$(jsonfilter -i "$json" -e '@.tag_name' 2>/dev/null)"
+	rel_concord_name="$(jsonfilter -i "$json" -e '@.name' 2>/dev/null)"
+	rel_concord_published="$(jsonfilter -i "$json" -e '@.published_at' 2>/dev/null)"
+	rel_concord_url="$(jsonfilter -i "$json" -e '@.html_url' 2>/dev/null)"
+	case "$rel_concord_tag" in
+		v*) ;;
+		*) return 1 ;;
+	esac
+	t="${rel_concord_tag#v}"
+	product="${t%%+*}"
+	build=""
+	if [ "$t" != "$product" ]; then
+		build="${t#*+}"
+		printf '%s' "$build" | grep -Eq '^[0-9]+$' || return 1
+	fi
+	printf '%s' "$product" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$' || return 1
+	rel_concord_product="$product"
+	rel_concord_build="$build"
+	if [ -n "$build" ]; then
+		rel_concord_asset_version="${product}.${build}"
+	else
+		rel_concord_asset_version="$product"
+	fi
+	printf '%s' "$rel_concord_asset_version" | grep -Eq '^[0-9][0-9A-Za-z.+-]*$' || return 1
+	[ -n "$rel_concord_url" ] ||
+		rel_concord_url="https://github.com/${CONCORD_REPO}/releases/tag/$(printf '%s' "$rel_concord_tag" | sed 's/+/%2B/g')"
 
-	want_asset="clash-rs-${variant}-${CLASH_TARGET}.tar.gz"
-	asset_clash_name=""
-	asset_clash_url=""
-	asset_clash_digest=""
-	asset_clash_size=0
+	want="concord-v${rel_concord_asset_version}-${CONCORD_TARGET}"
+	asset_concord_name=""
+	asset_concord_url=""
+	asset_concord_digest=""
+	asset_concord_size=0
 	i=0
 	while :; do
 		an="$(jsonfilter -i "$json" -e "@.assets[$i].name" 2>/dev/null)" || break
 		[ -n "$an" ] || break
-		if [ "$an" = "$want_asset" ]; then
+		if [ "$an" = "$want" ]; then
 			au="$(jsonfilter -i "$json" -e "@.assets[$i].browser_download_url" 2>/dev/null)"
 			ad="$(jsonfilter -i "$json" -e "@.assets[$i].digest" 2>/dev/null)"
 			asz="$(jsonfilter -i "$json" -e "@.assets[$i].size" 2>/dev/null)"
-			asset_clash_name="$an"
-			asset_clash_url="$au"
-			asset_clash_digest="${ad#sha256:}"
-			asset_clash_size="${asz:-0}"
+			asset_concord_name="$an"
+			asset_concord_url="$au"
+			asset_concord_digest="${ad#sha256:}"
+			asset_concord_size="${asz:-0}"
 			break
 		fi
 		i=$((i + 1))
 	done
-	[ -n "$asset_clash_url" ] || return 1
-	printf '%s' "$asset_clash_digest" | grep -Eq '^[0-9a-f]{64}$' || return 1
-	case "$asset_clash_size" in
-		'' | *[!0-9]*) asset_clash_size=0 ;;
+	[ -n "$asset_concord_url" ] || return 1
+	printf '%s' "$asset_concord_digest" | grep -Eq '^[0-9a-f]{64}$' || return 1
+	case "$asset_concord_size" in
+		'' | *[!0-9]*) return 1 ;;
 	esac
-	[ "$asset_clash_size" -gt 0 ] || return 1
+	[ "$asset_concord_size" -gt 0 ] || return 1
 	return 0
 }
 
@@ -499,59 +515,89 @@ check_daeuniverse_json() {
 		"$(json_escape "$gate_msg")"
 }
 
-check_clash_json() {
-	local variant nv cc cmp update relation msg rel_ver
-	if ! fetch_clash_release; then
-		printf '{"ok":false,"error":"无法获取 clash-rs release 信息（网络不可达或 GitHub API 限流）"}'
+check_concord_json() {
+	local nv cc nv_pkg cmp update relation msg rel_ver cur_rev cur_sha core_only gate_msg
+	if ! fetch_concord_release; then
+		printf '{"ok":false,"error":"无法获取 concord release 信息（网络不可达或 GitHub API 限流）"}'
 		return 0
 	fi
-	variant="$(read_clash_variant)"
-	if ! parse_clash_release "$CLASH_RELEASE_JSON" "$variant"; then
-		printf '{"ok":false,"error":"无法解析 clash-rs 最新 release，或缺少 %s / %s 资产"}' "$variant" "$CLASH_TARGET"
+	if ! parse_concord_release "$CONCORD_RELEASE_JSON"; then
+		printf '{"ok":false,"error":"无法解析 concord 最新 release，或缺少 %s 的预编译二进制"}' "$CONCORD_TARGET"
 		return 0
 	fi
 
-	rel_ver="$rel_clash_version"
-	nv="$(installed_nikki)"
-	cc="$(read_clash_version)"
-	if [ -z "$cc" ]; then
+	rel_ver="$rel_concord_asset_version"
+	nv="$(installed_concord_pkg)"
+	cc="$(read_concord_version)"
+	if [ -n "$nv" ] && [ -d "$CONCORD_CORE_DIR" ] && [ -x "$CONCORD_SERVICE_SCRIPT" ] &&
+		[ -f "$CONCORD_REVISION_FILE" ] && [ -f "$CONCORD_VERSION_FILE" ]; then
+		core_only=true
+		gate_msg="直接使用 ${CONCORD_REPO} release 的 ${CONCORD_TARGET} 预编译二进制（同步 core-revision/core-version），不做固件版本门；安装前会校验 core.sh 所需的 OpenWrt 补丁标记"
+	else
+		core_only=false
+		gate_msg="本机未安装 ${NIKKI_PACKAGE} 或缺少 nikkic 核心元数据，无法更新 concord 核心，请先刷入包含 nikki-concord 的固件"
+	fi
+
+	cur_rev="$(head -n 1 "$CONCORD_REVISION_FILE" 2>/dev/null | tr -d ' \t\r\n')"
+	cur_sha="$(current_concord_sha)"
+	if [ -z "$cc" ] && [ -z "$cur_sha" ]; then
 		update=true
 		relation="unknown"
-		msg="本机未检测到 clash-rs，可安装"
+		msg="本机未检测到 concord 核心，可安装"
+	elif [ "$cur_sha" = "$asset_concord_digest" ] && [ "$cc" = "$rel_ver" ] && [ "$cur_rev" = "$asset_concord_digest" ]; then
+		update=false
+		relation="same"
+		msg="已是最新"
 	else
 		cmp="$(ver_cmp "$rel_ver" "$cc")"
 		case "$cmp" in
-			0) update=false; relation="same"; msg="已是最新" ;;
-			1) update=true; relation="newer"; msg="可更新" ;;
-			*) update=true; relation="older"; msg="本机版本高于最新 release，更新会回退到 release 版本" ;;
+			0)
+				update=true
+				relation="different"
+				msg="版本号与上游相同但本机二进制/元数据不一致，可重新安装"
+				;;
+			1)
+				update=true
+				relation="newer"
+				msg="可更新"
+				;;
+			*)
+				update=true
+				relation="older"
+				msg="本机版本高于最新 release，更新会回退到 release 版本"
+				;;
 		esac
 	fi
+	nv_pkg="$NIKKI_PACKAGE"
 
-	printf '{"ok":true,"tag":"%s","published_at":"%s","release_url":"https://github.com/%s/releases/tag/%s","core_only":true,"gate_message":"直接使用 %s release 的预编译二进制（变体 %s），无需固件版本门","installed":{"clash":"%s","nikki":"%s","variant":"%s"},"latest":{"version":"%s","variant":"%s","update":%s,"relation":"%s","size":%s,"asset":"%s"},"message":"%s"}' \
-		"$(json_escape "$rel_clash_tag")" \
-		"$(json_escape "$rel_clash_published")" \
-		"$(json_escape "$CLASH_REPO")" \
-		"$(json_escape "$rel_clash_tag")" \
-		"$(json_escape "$CLASH_REPO")" \
-		"$variant" \
+	printf '{"ok":true,"tag":"%s","name":"%s","published_at":"%s","release_url":"%s","core_only":%s,"gate_message":"%s","installed":{"concord":"%s","nikki":"%s","package":"%s","sha256":"%s","revision":"%s"},"latest":{"version":"%s","product_version":"%s","build":"%s","update":%s,"relation":"%s","size":%s,"asset":"%s"},"message":"%s"}' \
+		"$(json_escape "$rel_concord_tag")" \
+		"$(json_escape "$rel_concord_name")" \
+		"$(json_escape "$rel_concord_published")" \
+		"$(json_escape "$rel_concord_url")" \
+		"$core_only" \
+		"$(json_escape "$gate_msg")" \
 		"$(json_escape "$cc")" \
 		"$(json_escape "$nv")" \
-		"$variant" \
+		"$(json_escape "$nv_pkg")" \
+		"$(json_escape "$cur_sha")" \
+		"$(json_escape "$cur_rev")" \
 		"$(json_escape "$rel_ver")" \
-		"$variant" \
+		"$(json_escape "$rel_concord_product")" \
+		"$(json_escape "$rel_concord_build")" \
 		"$update" \
 		"$relation" \
-		"$asset_clash_size" \
-		"$(json_escape "$asset_clash_name")" \
+		"$asset_concord_size" \
+		"$(json_escape "$asset_concord_name")" \
 		"$(json_escape "$msg")"
 }
 
 check_cmd() {
-	local dae_json clash_json
+	local dae_json concord_json
 	ensure_run_dir
 	dae_json="$(check_daeuniverse_json)"
-	clash_json="$(check_clash_json)"
-	printf '{"ok":true,"daeuniverse":%s,"clash":%s}\n' "$dae_json" "$clash_json"
+	concord_json="$(check_concord_json)"
+	printf '{"ok":true,"daeuniverse":%s,"concord":%s}\n' "$dae_json" "$concord_json"
 }
 
 download_file() {
@@ -567,6 +613,17 @@ download_file() {
 
 sha256_file() {
 	sha256sum "$1" 2>/dev/null | awk '{ print $1 }'
+}
+
+# 无明文 concord 时以固件 gz 解压结果为准，不能只信可被同步改写的 core-revision
+current_concord_sha() {
+	local sha=""
+	if [ -f "$CONCORD_BIN" ]; then
+		sha="$(sha256_file "$CONCORD_BIN")"
+	elif [ -f "$CONCORD_CORE_DIR/concord.gz" ]; then
+		sha="$(gzip -dc "$CONCORD_CORE_DIR/concord.gz" 2>/dev/null | sha256sum 2>/dev/null | awk '{ print $1 }')"
+	fi
+	printf '%s' "$sha"
 }
 
 verify_digest() {
@@ -627,7 +684,6 @@ stage_core() {
 	local core="$1" apk="$2" stage="$3" want="$4" bin pkg files expected actual
 	bin="$(core_bin "$core")"
 	pkg="$core"
-	[ "$core" = "clash" ] && pkg="clash-rs"
 	rm -rf "$stage"
 	mkdir -p "$stage" || return 1
 	if ! apk extract --allow-untrusted --destination "$stage" "$apk" >/dev/null 2>&1; then
@@ -655,6 +711,10 @@ stage_core() {
 
 backup_current() {
 	local core="$1" bin src cur
+	if [ "$core" = "concord" ]; then
+		backup_concord
+		return $?
+	fi
 	bin="$(core_bin "$core")"
 	src="$BIN_DIR/$bin"
 	[ -f "$src" ] || {
@@ -679,11 +739,84 @@ backup_current() {
 
 restore_core() {
 	local core="$1" bin
+	if [ "$core" = "concord" ]; then
+		restore_concord
+		return $?
+	fi
 	bin="$(core_bin "$core")"
 	[ -f "$BACKUP_DIR/$bin" ] || return 1
 	mv -f "$BACKUP_DIR/$bin" "$BIN_DIR/$bin" || return 1
 	chmod 0755 "$BIN_DIR/$bin" 2>/dev/null
 	rm -f "$BACKUP_DIR/$bin.meta"
+	return 0
+}
+
+write_value_file() {
+	local dest="$1" val="$2" tmp="$1.tmp.$$"
+	printf '%s\n' "$val" > "$tmp" || {
+		rm -f "$tmp"
+		return 1
+	}
+	chmod 0644 "$tmp" 2>/dev/null
+	mv -f "$tmp" "$dest" || {
+		rm -f "$tmp"
+		return 1
+	}
+	return 0
+}
+
+backup_concord() {
+	local old_ver old_rev had_binary=0
+	[ -d "$CONCORD_CORE_DIR" ] || {
+		log "找不到目录 $CONCORD_CORE_DIR"
+		return 1
+	}
+	old_ver="$(read_concord_version)"
+	old_rev="$(head -n 1 "$CONCORD_REVISION_FILE" 2>/dev/null | tr -d ' \t\r\n')"
+	mkdir -p "$BACKUP_DIR" || return 1
+	if [ -f "$CONCORD_BIN" ]; then
+		cp -p "$CONCORD_BIN" "$BACKUP_DIR/concord.new.$$" || {
+			log "备份 concord 失败"
+			rm -f "$BACKUP_DIR/concord.new.$$"
+			return 1
+		}
+		mv -f "$BACKUP_DIR/concord.new.$$" "$BACKUP_DIR/concord" || return 1
+		had_binary=1
+	else
+		rm -f "$BACKUP_DIR/concord" "$BACKUP_DIR/concord.new.$$"
+		had_binary=0
+	fi
+	{
+		printf 'commit=%s\n' "$old_ver"
+		printf 'core_version=%s\n' "$old_ver"
+		printf 'core_revision=%s\n' "$old_rev"
+		printf 'had_binary=%s\n' "$had_binary"
+		printf 'saved_at=%s\n' "$(now)"
+	} > "$BACKUP_DIR/concord.meta.new.$$" &&
+		mv -f "$BACKUP_DIR/concord.meta.new.$$" "$BACKUP_DIR/concord.meta" || return 1
+	return 0
+}
+
+restore_concord() {
+	local had old_rev old_ver
+	[ -f "$BACKUP_DIR/concord.meta" ] || return 1
+	had="$(meta_get had_binary "$BACKUP_DIR/concord.meta")"
+	old_rev="$(meta_get core_revision "$BACKUP_DIR/concord.meta")"
+	old_ver="$(meta_get core_version "$BACKUP_DIR/concord.meta")"
+	if [ "$had" = "1" ]; then
+		[ -f "$BACKUP_DIR/concord" ] || return 1
+		mv -f "$BACKUP_DIR/concord" "$CONCORD_BIN" || return 1
+		chmod 0755 "$CONCORD_BIN" 2>/dev/null
+	else
+		rm -f "$CONCORD_BIN"
+	fi
+	if [ -n "$old_rev" ]; then
+		write_value_file "$CONCORD_REVISION_FILE" "$old_rev" || return 1
+	fi
+	if [ -n "$old_ver" ]; then
+		write_value_file "$CONCORD_VERSION_FILE" "$old_ver" || return 1
+	fi
+	rm -f "$BACKUP_DIR/concord.meta"
 	return 0
 }
 
@@ -842,96 +975,118 @@ update_daeuniverse_group() {
 	return 0
 }
 
-stage_clash_core() {
-	local tar="$1" stage="$2" want="$3" variant="$4" list member output actual
-	list="$(tar -tzf "$tar" 2>/dev/null)" || return 1
-	member="$(printf '%s\n' "$list" | grep -E '(^|/)clash-rs$' | head -n 1)"
-	[ -n "$member" ] || {
-		log "clash-rs 发布包内找不到 clash-rs 二进制"
-		return 1
-	}
+bin_has_marker() {
+	local bin="$1" marker="$2"
+	[ -f "$bin" ] || return 1
+	if command -v strings >/dev/null 2>&1; then
+		strings "$bin" 2>/dev/null | grep -Fq -- "$marker"
+	else
+		grep -aqF -- "$marker" "$bin" 2>/dev/null
+	fi
+}
+
+stage_concord_core() {
+	local raw="$1" stage="$2" hdr machine out missing marker
+	[ -s "$raw" ] || { log "concord 下载文件为空"; return 1; }
 	rm -rf "$stage"
 	mkdir -p "$stage" || return 1
-	tar -xzf "$tar" -C "$stage" "$member" >/dev/null 2>&1 || {
-		log "解压 clash-rs 预编译包失败"
-		return 1
-	}
-	[ -f "$stage/$member" ] || {
-		log "解压后找不到 clash-rs 二进制"
-		return 1
-	}
-	if [ "$member" != "clash-rs" ]; then
-		mv -f "$stage/$member" "$stage/clash-rs" || return 1
-		rm -rf "$stage/${member%/*}" 2>/dev/null
+	cp "$raw" "$stage/concord" || { log "复制 concord 临时文件失败"; return 1; }
+	chmod 0755 "$stage/concord" 2>/dev/null
+	hdr="$(hexdump -v -e '1/1 "%02x"' -n 20 "$stage/concord" 2>/dev/null)"
+	case "$hdr" in
+		7f454c460201*) ;;
+		*) log "concord 不是 ELF64 小端可执行文件"; return 1 ;;
+	esac
+	machine="$(printf '%s' "$hdr" | cut -c37-40)"
+	case "$CONCORD_TARGET" in
+		aarch64-*)
+			[ "$machine" = "b700" ] || { log "concord ELF 架构与 $CONCORD_TARGET 不匹配（e_machine=$machine）"; return 1; }
+			;;
+		x86_64-*)
+			[ "$machine" = "3e00" ] || { log "concord ELF 架构与 $CONCORD_TARGET 不匹配（e_machine=$machine）"; return 1; }
+			;;
+	esac
+	out="$("$stage/concord" --version </dev/null 2>/dev/null | head -n 1 | tr -d ' \t\r\n')"
+	[ "$out" = "$rel_concord_product" ] || { log "concord --version 返回 ${out:-空}，预期 $rel_concord_product"; return 1; }
+	missing=""
+	for marker in check-openwrt-controller NIKKIC_CONTROLLER_CONFIG selections-file; do
+		if ! bin_has_marker "$stage/concord" "$marker"; then
+			missing="$marker"
+			break
+		fi
+	done
+	if [ -n "$missing" ]; then
+		if [ "${DAEUP_ALLOW_UNPATCHED_CONCORD:-0}" = "1" ]; then
+			log "警告：候选 concord 缺少 OpenWrt 补丁标记 $missing，按 DAEUP_ALLOW_UNPATCHED_CONCORD=1 放行（nikki-concord 可能无法启动）"
+		else
+			log "候选 concord 缺少 luci-app-nikki-concord 所需的 OpenWrt 补丁标记（$missing）；官方 concord release 当前不含该补丁，拒绝安装，避免 nikkic 无法启动"
+			return 1
+		fi
 	fi
-	chmod 0755 "$stage/clash-rs" 2>/dev/null
-	[ -x "$stage/clash-rs" ] || {
-		log "clash-rs 解出的二进制不可执行"
-		return 1
-	}
-	output="$("$stage/clash-rs" -v 2>/dev/null | head -n 1)"
-	actual="$(printf '%s\n' "$output" | awk '{ print $2 }')"
-	[ "$actual" = "$want" ] || {
-		log "clash-rs 版本返回 ${actual:-空}，预期 $want"
-		return 1
-	}
-	if ! printf '%s' "$output" | grep -qi "$variant"; then
-		log "clash-rs 二进制未标明变体 ${variant}：${output}"
-		return 1
-	fi
-	log "clash-rs 预编译二进制校验通过：${actual}（${variant}）"
+	log "concord 预编译二进制校验通过：--version=$out（$CONCORD_TARGET）"
 	return 0
 }
 
-update_clash_group() {
-	local cur_ver rel_ver variant
-	log "开始更新 clash-rs 核心"
+update_concord_group() {
+	local cur_ver cur_rev cur_sha
+	log "开始更新 concord 核心（${CONCORD_REPO}）"
 	log "获取上游 release 信息..."
-	fetch_clash_release || die "无法获取 clash-rs release 信息（网络或 GitHub API 限流）"
-	variant="$(read_clash_variant)"
-	parse_clash_release "$CLASH_RELEASE_JSON" "$variant" ||
-		die "无法解析 clash-rs 最新 release，或缺少 ${variant} / ${CLASH_TARGET} 资产"
-	rel_ver="$rel_clash_version"
-	log "最新 release：${rel_clash_tag}（变体：${variant}）"
+	fetch_concord_release || die "无法获取 concord release 信息（网络或 GitHub API 限流）"
+	parse_concord_release "$CONCORD_RELEASE_JSON" || die "无法解析 concord 最新 release，或缺少 ${CONCORD_TARGET} 预编译二进制"
+	log "最新 release：${rel_concord_tag}（二进制版本 ${rel_concord_product}，资产版本 ${rel_concord_asset_version}）"
 
-	cur_ver="$(read_clash_version)"
-	if [ "$cur_ver" = "$rel_ver" ]; then
-		log "clash-rs 已是最新（${rel_ver}），无需更新"
+	[ -n "$(installed_concord_pkg)" ] || die "本机未安装 ${NIKKI_PACKAGE}，拒绝更新 concord 核心"
+	[ -d "$CONCORD_CORE_DIR" ] || die "找不到 ${CONCORD_CORE_DIR}（${NIKKI_PACKAGE} 未安装？）"
+	[ -x "$CONCORD_SERVICE_SCRIPT" ] || die "找不到服务脚本 $CONCORD_SERVICE_SCRIPT"
+	[ -f "$CONCORD_REVISION_FILE" ] || die "缺少 $CONCORD_REVISION_FILE，无法保证 core.sh 校验通过"
+	[ -f "$CONCORD_VERSION_FILE" ] || die "缺少 $CONCORD_VERSION_FILE"
+
+	cur_ver="$(read_concord_version)"
+	cur_rev="$(head -n 1 "$CONCORD_REVISION_FILE" 2>/dev/null | tr -d ' \t\r\n')"
+	cur_sha="$(current_concord_sha)"
+	if [ "$cur_sha" = "$asset_concord_digest" ] && [ "$cur_rev" = "$asset_concord_digest" ] && [ "$cur_ver" = "$rel_concord_asset_version" ]; then
+		log "concord 已是最新（${rel_concord_asset_version}，sha256 与 release 一致），无需更新"
 		return 0
 	fi
-	log "当前：clash-rs ${cur_ver:-未知} → $rel_ver"
+	log "当前：concord ${cur_ver:-未知} → ${rel_concord_asset_version}"
 
 	check_free_space
 
-	log "下载 clash-rs：$asset_clash_name"
-	download_file "$asset_clash_url" "$WORK_DIR/clash-rs.tar.gz" || die "下载 clash-rs 预编译包失败"
-	verify_digest "$WORK_DIR/clash-rs.tar.gz" "$asset_clash_digest" || die "clash-rs 预编译包 sha256 校验失败"
-	stage_clash_core "$WORK_DIR/clash-rs.tar.gz" "$WORK_DIR/stage-clash" "$rel_ver" "$variant" ||
-		die "clash-rs 预编译包校验失败"
+	log "下载 concord：$asset_concord_name"
+	download_file "$asset_concord_url" "$WORK_DIR/concord.raw" || die "下载 concord 预编译二进制失败"
+	verify_digest "$WORK_DIR/concord.raw" "$asset_concord_digest" || die "concord 预编译二进制 sha256 校验失败"
+	stage_concord_core "$WORK_DIR/concord.raw" "$WORK_DIR/stage-concord" || die "concord 预编译二进制校验失败"
 
-	backup_current clash || die "备份 clash-rs 失败"
-	mv -f "$WORK_DIR/stage-clash/clash-rs" "$BIN_DIR/clash-rs" ||
-		die "替换 clash-rs 失败"
-	chmod 0755 "$BIN_DIR/clash-rs" 2>/dev/null
-	log "clash-rs 已替换：${cur_ver:-未知} → $rel_ver"
+	backup_current concord || die "备份 concord 状态失败"
+	mv -f "$WORK_DIR/stage-concord/concord" "$CONCORD_BIN" || die "替换 concord 二进制失败"
+	chmod 0755 "$CONCORD_BIN" 2>/dev/null
+	if ! write_value_file "$CONCORD_REVISION_FILE" "$asset_concord_digest"; then
+		restore_core concord || log "回滚 concord 失败"
+		die "写入 core-revision 失败，已回滚"
+	fi
+	if ! write_value_file "$CONCORD_VERSION_FILE" "$rel_concord_asset_version"; then
+		restore_core concord || log "回滚 concord 失败"
+		die "写入 core-version 失败，已回滚"
+	fi
+	log "concord 已替换：${cur_ver:-未知} → ${rel_concord_asset_version}"
 
-	if [ -x "$CLASH_SERVICE_SCRIPT" ] && "$CLASH_SERVICE_SCRIPT" running >/dev/null 2>&1; then
-		if ! restart_and_verify clash-rs clash; then
-			log "新 clash-rs 启动自检失败，回滚本次替换的核心..."
-			restore_core clash || log "回滚 clash 失败"
-			"$CLASH_SERVICE_SCRIPT" restart >/dev/null 2>&1 || true
+	if [ -x "$CONCORD_SERVICE_SCRIPT" ] && "$CONCORD_SERVICE_SCRIPT" running >/dev/null 2>&1; then
+		if ! restart_and_verify concord concord; then
+			log "新 concord 启动自检失败，回滚本次替换的核心..."
+			restore_core concord || log "回滚 concord 失败"
+			"$CONCORD_SERVICE_SCRIPT" restart >/dev/null 2>&1 || true
 			sleep 2
-			if "$CLASH_SERVICE_SCRIPT" running >/dev/null 2>&1 && pidof clash-rs >/dev/null 2>&1; then
-				log "已回滚到旧 clash-rs，服务恢复运行"
-				die "新 clash-rs 启动失败，已自动回滚"
+			if "$CONCORD_SERVICE_SCRIPT" running >/dev/null 2>&1 && pidof concord >/dev/null 2>&1; then
+				log "已回滚到旧 concord，服务恢复运行"
+				die "新 concord 启动失败，已自动回滚"
 			else
-				die "新 clash-rs 启动失败且回滚后服务仍未恢复，请检查 /var/log/nikki-rs/core.log"
+				die "新 concord 启动失败且回滚后服务仍未恢复，请检查 /var/log/nikkic/core.log"
 			fi
 		fi
 	else
-		log "nikki-rs 当前未运行，跳过重启与启动自检"
+		log "nikkic 当前未运行，跳过重启与启动自检"
 	fi
-	log "更新完成：clash-rs ${cur_ver:-未知} → $rel_ver"
+	log "更新完成：concord ${cur_ver:-未知} → ${rel_concord_asset_version}"
 	return 0
 }
 
@@ -941,15 +1096,15 @@ update_worker() {
 		honk | dae | both)
 			update_daeuniverse_group "$target"
 			;;
-		clash)
-			update_clash_group
+		concord | clash)
+			update_concord_group
 			;;
 		all)
 			update_daeuniverse_group both
-			update_clash_group
+			update_concord_group
 			;;
 		*)
-			die "无效目标：${target}（应为 honk / dae / clash / both / all）"
+			die "无效目标：${target}（应为 honk / dae / concord / both / all）"
 			;;
 	esac
 	return 0
@@ -1006,27 +1161,26 @@ rollback_daeuniverse_group() {
 	return 0
 }
 
-rollback_clash_group() {
-	local soft="${1:-0}" bin cur new
-	log "开始回滚核心：clash"
-	bin="$(core_bin clash)"
-	if [ ! -f "$BACKUP_DIR/$bin" ]; then
+rollback_concord_group() {
+	local soft="${1:-0}" cur new
+	log "开始回滚核心：concord"
+	if [ ! -f "$BACKUP_DIR/concord.meta" ]; then
 		if [ "$soft" = 1 ]; then
-			log "没有可回滚的 clash-rs 备份"
+			log "没有可回滚的 concord 备份"
 			return 0
 		fi
-		die "没有可回滚的 clash-rs 备份"
+		die "没有可回滚的 concord 备份"
 	fi
-	cur="$(current_commit clash)"
-	restore_core clash || die "恢复 clash-rs 备份失败"
-	new="$(current_commit clash)"
-	log "clash 已回滚：${cur:-未知} → ${new:-未知}"
-	if [ -x "$CLASH_SERVICE_SCRIPT" ] && "$CLASH_SERVICE_SCRIPT" running >/dev/null 2>&1; then
-		restart_and_verify "$bin" clash || die "回滚后 nikki-rs 服务未能恢复，请检查 /var/log/nikki-rs/core.log"
+	cur="$(read_concord_version)"
+	restore_core concord || die "恢复 concord 备份失败"
+	new="$(read_concord_version)"
+	log "concord 已回滚：${cur:-未知} → ${new:-未知}"
+	if [ -x "$CONCORD_SERVICE_SCRIPT" ] && "$CONCORD_SERVICE_SCRIPT" running >/dev/null 2>&1; then
+		restart_and_verify concord concord || die "回滚后 nikkic 服务未能恢复，请检查 /var/log/nikkic/core.log"
 	else
-		log "nikki-rs 当前未运行，跳过重启与启动自检"
+		log "nikkic 当前未运行，跳过重启与启动自检"
 	fi
-	log "回滚完成：clash"
+	log "回滚完成：concord"
 	return 0
 }
 
@@ -1036,15 +1190,15 @@ rollback_worker() {
 		honk | dae | both)
 			rollback_daeuniverse_group "$target"
 			;;
-		clash)
-			rollback_clash_group 0
+		concord | clash)
+			rollback_concord_group 0
 			;;
 		all)
 			rollback_daeuniverse_group both 1
-			rollback_clash_group 1
+			rollback_concord_group 1
 			;;
 		*)
-			die "无效目标：${target}（应为 honk / dae / clash / both / all）"
+			die "无效目标：${target}（应为 honk / dae / concord / both / all）"
 			;;
 	esac
 	return 0
@@ -1143,9 +1297,9 @@ case "${1:-}" in
 		;;
 	update | rollback)
 		case "${2:-both}" in
-			honk | dae | clash | both | all) ;;
+			honk | dae | concord | clash | both | all) ;;
 			*)
-				echo "无效目标：${2:-}（应为 honk / dae / clash / both / all）" >&2
+				echo "无效目标：${2:-}（应为 honk / dae / concord / both / all）" >&2
 				exit 2
 				;;
 		esac
@@ -1160,7 +1314,7 @@ case "${1:-}" in
 				;;
 		esac
 		case "${3:-}" in
-			honk | dae | clash | both | all) ;;
+			honk | dae | concord | clash | both | all) ;;
 			*)
 				printf '{"started":false,"error":"无效目标"}\n'
 				exit 0
@@ -1172,7 +1326,7 @@ case "${1:-}" in
 		cmd_bg_worker "${2:-}" "${3:-}"
 		;;
 	*)
-		echo "用法：$0 status|check|update [honk|dae|clash|both|all]|rollback [honk|dae|clash|both|all]" >&2
+		echo "用法：$0 status|check|update [honk|dae|concord|both|all]|rollback [honk|dae|concord|both|all]" >&2
 		exit 2
 		;;
 esac
