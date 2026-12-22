@@ -23,6 +23,9 @@ JOB_LOG="$RUN_DIR/job.log"
 JOB_LOCK="$RUN_DIR/job.lock"
 RELEASE_JSON="$RUN_DIR/release.json"
 CONCORD_RELEASE_JSON="$RUN_DIR/concord-release.json"
+ACCEL_DEFAULT="${DAEUP_ACCELERATOR_DEFAULT:-https://gh-proxy.com/}"
+UCI_DIR="${DAEUP_UCI_DIR:-/etc/config}"
+UCI_CONF="${DAEUP_UCI_CONF:-dae_core_updater}"
 
 # 下载 + 备份旧二进制（honk/dae/concord）的峰值约 190MB，再加余量
 MIN_FREE_KB=300000
@@ -67,6 +70,95 @@ ensure_run_dir() {
 
 ensure_state_dir() {
 	mkdir -p "$BACKUP_DIR" 2>/dev/null
+	return 0
+}
+
+normalize_accelerator() {
+	local v suffix changed lower
+	v="$(printf '%s' "$1" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+	lower="$(printf '%s' "$v" | tr 'A-Z' 'a-z')"
+	case "$lower" in
+		'' | direct | none | off | -)
+			return 0
+			;;
+	esac
+	case "$v" in
+		http://* | https://*) ;;
+		*) return 1 ;;
+	esac
+	while [ "${v%/}" != "$v" ]; do
+		v="${v%/}"
+	done
+	changed=1
+	while [ "$changed" = 1 ]; do
+		changed=0
+		for suffix in \
+			'/https://github.com' '/http://github.com' '/https://api.github.com' '/http://api.github.com' \
+			'/https://raw.githubusercontent.com' '/http://raw.githubusercontent.com' \
+			'https://github.com' 'http://github.com' 'https://api.github.com' 'http://api.github.com' \
+			'https://raw.githubusercontent.com' 'http://raw.githubusercontent.com'; do
+			case "$v" in
+				*"$suffix")
+					v="${v%"$suffix"}"
+					while [ "${v%/}" != "$v" ]; do
+						v="${v%/}"
+					done
+					changed=1
+					;;
+			esac
+		done
+	done
+	printf '%s' "$v" | grep -Eq '^https?://[^/[:space:]]+(/[^[:space:]]*)?$' || return 1
+	printf '%s/\n' "$v"
+	return 0
+}
+
+read_accelerator_raw() {
+	local v
+	if [ "${DAEUP_ACCELERATOR+x}" = "x" ]; then
+		printf '%s' "$DAEUP_ACCELERATOR"
+		return 0
+	fi
+	if [ -f "$UCI_DIR/$UCI_CONF" ] &&
+		v="$(uci -c "$UCI_DIR" -q get "$UCI_CONF.updater.accelerator" 2>/dev/null)"; then
+		printf '%s' "$v"
+		return 0
+	fi
+	printf '%s' "$ACCEL_DEFAULT"
+}
+
+current_accelerator() {
+	local norm
+	norm="$(normalize_accelerator "$(read_accelerator_raw)")" || return 1
+	printf '%s' "$norm"
+}
+
+display_accelerator() {
+	local raw norm
+	raw="$(read_accelerator_raw)"
+	if norm="$(normalize_accelerator "$raw")"; then
+		printf '%s' "$norm"
+	else
+		printf '%s' "$raw" | tr -d '\r\n'
+	fi
+}
+
+wire_url() {
+	local accel
+	case "$1" in
+		https://github.com/* | http://github.com/* | https://api.github.com/* | http://api.github.com/* | \
+			https://raw.githubusercontent.com/* | http://raw.githubusercontent.com/*)
+			accel="$(current_accelerator)" || return 1
+			if [ -n "$accel" ]; then
+				printf '%s%s\n' "$accel" "$1"
+			else
+				printf '%s\n' "$1"
+			fi
+			;;
+		*)
+			printf '%s\n' "$1"
+			;;
+	esac
 	return 0
 }
 
@@ -285,10 +377,11 @@ job_json() {
 
 status_cmd() {
 	ensure_run_dir
-	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","installed_nikki":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"},"concord":{"version":"%s","backup_version":"%s"}},"job":%s}\n' \
+	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","installed_nikki":"%s","accelerator":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"},"concord":{"version":"%s","backup_version":"%s"}},"job":%s}\n' \
 		"$(active_core)" \
 		"$(json_escape "$(installed_luci)")" \
 		"$(json_escape "$(installed_concord_pkg)")" \
+		"$(json_escape "$(display_accelerator)")" \
 		"$(json_escape "$(read_honk_commit)")" \
 		"$(json_escape "$(backup_commit honk-core)")" \
 		"$(json_escape "$(read_dae_commit)")" \
@@ -298,14 +391,47 @@ status_cmd() {
 		"$(job_json)"
 }
 
+set_accelerator_cmd() {
+	local raw="${1:-}" norm save conf
+	if ! norm="$(normalize_accelerator "$raw")"; then
+		printf '{"ok":false,"error":"加速服务器需以 http:// 或 https:// 开头，或留空直连"}\n'
+		return 0
+	fi
+	mkdir -p "$UCI_DIR" 2>/dev/null
+	conf="$UCI_DIR/$UCI_CONF"
+	if [ ! -s "$conf" ]; then
+		(
+			umask 077
+			printf "config updater 'updater'\n\toption accelerator '%s'\n" "$ACCEL_DEFAULT" > "$conf"
+		) 2>/dev/null || {
+			printf '{"ok":false,"error":"无法写入配置文件"}\n'
+			return 0
+		}
+	fi
+	if ! uci -c "$UCI_DIR" -q get "$UCI_CONF.updater" >/dev/null 2>&1; then
+		uci -c "$UCI_DIR" -q set "$UCI_CONF.updater=updater" >/dev/null 2>&1 || {
+			printf '{"ok":false,"error":"无法创建 uci 配置段"}\n'
+			return 0
+		}
+	fi
+	save="${norm:-direct}"
+	if ! uci -c "$UCI_DIR" -q set "$UCI_CONF.updater.accelerator=$save" >/dev/null 2>&1 ||
+		! uci -c "$UCI_DIR" -q commit "$UCI_CONF" >/dev/null 2>&1; then
+		printf '{"ok":false,"error":"写入 uci 配置失败"}\n'
+		return 0
+	fi
+	printf '{"ok":true,"accelerator":"%s"}\n' "$(json_escape "$norm")"
+}
+
 fetch_json() {
-	local url="$1" dest="$2" tmp
+	local url="$1" dest="$2" tmp target
 	mkdir -p "$RUN_DIR" 2>/dev/null || return 1
+	target="$(wire_url "$url")" || return 1
 	tmp="$dest.tmp.$$"
-	if ! curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 8 --max-time 25 \
+	if ! curl -fsSL --retry 1 --retry-delay 1 --connect-timeout 4 --max-time 8 \
 		-H 'Accept: application/vnd.github+json' \
 		-H 'User-Agent: luci-app-dae-core-updater' \
-		-o "$tmp" "$url" 2>/dev/null; then
+		-o "$tmp" "$target" 2>/dev/null; then
 		rm -f "$tmp"
 		return 1
 	fi
@@ -474,7 +600,7 @@ parse_concord_release() {
 check_daeuniverse_json() {
 	local lv hc dc core_only gate_msg hu du
 	if ! fetch_release; then
-		printf '{"ok":false,"error":"无法获取上游 release 信息（网络不可达或 GitHub API 限流）"}'
+		printf '{"ok":false,"error":"无法获取上游 release 信息（GitHub API 或加速服务器不可达/限流）"}'
 		return 0
 	fi
 	if ! parse_release "$RELEASE_JSON"; then
@@ -518,7 +644,7 @@ check_daeuniverse_json() {
 check_concord_json() {
 	local nv cc nv_pkg cmp update relation msg rel_ver cur_rev cur_sha core_only gate_msg
 	if ! fetch_concord_release; then
-		printf '{"ok":false,"error":"无法获取 concord release 信息（网络不可达或 GitHub API 限流）"}'
+		printf '{"ok":false,"error":"无法获取 concord release 信息（GitHub API 或加速服务器不可达/限流）"}'
 		return 0
 	fi
 	if ! parse_concord_release "$CONCORD_RELEASE_JSON"; then
@@ -593,18 +719,39 @@ check_concord_json() {
 }
 
 check_cmd() {
-	local dae_json concord_json
+	local dae_json concord_json dae_out concord_out p1 p2
 	ensure_run_dir
-	dae_json="$(check_daeuniverse_json)"
-	concord_json="$(check_concord_json)"
+	if ! current_accelerator >/dev/null 2>&1; then
+		printf '{"ok":false,"error":"加速服务器地址无效：请填写 http(s):// 开头的前缀，或留空直连 GitHub"}\n'
+		return 0
+	fi
+	dae_out="$RUN_DIR/check-dae.$$"
+	concord_out="$RUN_DIR/check-concord.$$"
+	rm -f "$dae_out" "$concord_out"
+	(
+		check_daeuniverse_json > "$dae_out" 2>/dev/null
+	) &
+	p1=$!
+	(
+		check_concord_json > "$concord_out" 2>/dev/null
+	) &
+	p2=$!
+	wait "$p1" 2>/dev/null || true
+	wait "$p2" 2>/dev/null || true
+	dae_json="$(cat "$dae_out" 2>/dev/null)"
+	concord_json="$(cat "$concord_out" 2>/dev/null)"
+	rm -f "$dae_out" "$concord_out"
+	[ -n "$dae_json" ] || dae_json='{"ok":false,"error":"检查进程异常退出"}'
+	[ -n "$concord_json" ] || concord_json='{"ok":false,"error":"检查进程异常退出"}'
 	printf '{"ok":true,"daeuniverse":%s,"concord":%s}\n' "$dae_json" "$concord_json"
 }
 
 download_file() {
-	local url="$1" dest="$2"
+	local url="$1" dest="$2" target
+	target="$(wire_url "$url")" || return 1
 	curl -fsSL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 300 \
 		-H 'User-Agent: luci-app-dae-core-updater' \
-		-o "$dest.part" "$url" 2>/dev/null || {
+		-o "$dest.part" "$target" 2>/dev/null || {
 		rm -f "$dest.part"
 		return 1
 	}
@@ -874,7 +1021,7 @@ update_daeuniverse_group() {
 	local target="$1" lv cur_honk cur_dae want_honk=0 want_dae=0 active changed c bin
 	log "开始更新 daeuniverse 核心：$target"
 	log "获取上游 release 信息..."
-	fetch_release || die "无法获取上游 release 信息（网络或 GitHub API 限流）"
+	fetch_release || die "无法获取上游 release 信息（GitHub API 或加速服务器不可达/限流）"
 	parse_release "$RELEASE_JSON" || die "无法解析最新 release，或缺少 aarch64/25.12 资产"
 	log "最新 release：$rel_tag"
 
@@ -1031,7 +1178,7 @@ update_concord_group() {
 	local cur_ver cur_rev cur_sha
 	log "开始更新 concord 核心（${CONCORD_REPO}）"
 	log "获取上游 release 信息..."
-	fetch_concord_release || die "无法获取 concord release 信息（网络或 GitHub API 限流）"
+	fetch_concord_release || die "无法获取 concord release 信息（GitHub API 或加速服务器不可达/限流）"
 	parse_concord_release "$CONCORD_RELEASE_JSON" || die "无法解析 concord 最新 release，或缺少 ${CONCORD_TARGET} 预编译二进制"
 	log "最新 release：${rel_concord_tag}（二进制版本 ${rel_concord_product}，资产版本 ${rel_concord_asset_version}）"
 
@@ -1092,6 +1239,7 @@ update_concord_group() {
 
 update_worker() {
 	local target="$1"
+	current_accelerator >/dev/null 2>&1 || die "加速服务器地址无效：请先保存有效的前缀，或留空直连 GitHub"
 	case "$target" in
 		honk | dae | both)
 			update_daeuniverse_group "$target"
@@ -1292,8 +1440,11 @@ case "${1:-}" in
 	status)
 		status_cmd
 		;;
-	check)
+check)
 		check_cmd
+		;;
+	set-accelerator)
+		set_accelerator_cmd "${2:-}"
 		;;
 	update | rollback)
 		case "${2:-both}" in
@@ -1326,7 +1477,7 @@ case "${1:-}" in
 		cmd_bg_worker "${2:-}" "${3:-}"
 		;;
 	*)
-		echo "用法：$0 status|check|update [honk|dae|concord|both|all]|rollback [honk|dae|concord|both|all]" >&2
+		echo "用法：$0 status|check|set-accelerator <url>|update [honk|dae|concord|both|all]|rollback [honk|dae|concord|both|all]" >&2
 		exit 2
 		;;
 esac

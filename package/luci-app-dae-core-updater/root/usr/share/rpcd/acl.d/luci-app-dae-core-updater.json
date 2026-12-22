@@ -9,6 +9,7 @@
 		"write": {
 			"ubus": {
 				"luci.dae-core-updater": [
+					"set_accelerator",
 					"update_honk",
 					"update_dae",
 					"update_concord",

@@ -7,6 +7,11 @@
 
 var callStatus = rpc.declare({ object: 'luci.dae-core-updater', method: 'status', expect: {} });
 var callCheck = rpc.declare({ object: 'luci.dae-core-updater', method: 'check', expect: {} });
+var callSetAccelerator = rpc.declare({ object: 'luci.dae-core-updater', method: 'set_accelerator', params: [ 'accelerator' ], expect: {} });
+
+if (typeof L !== 'undefined' && L && L.env && (L.env.rpctimeout == null || L.env.rpctimeout < 45))
+	L.env.rpctimeout = 45;
+
 var callActions = {
 	update_honk: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_honk', expect: {} }),
 	update_dae: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_dae', expect: {} }),
@@ -77,6 +82,20 @@ return view.extend({
 		this._pollBusy = false;
 		this._jobRunning = false;
 		this._statusErrorShown = false;
+		var acceleratorInput = E('input', {
+			'id': 'daeupd-accelerator',
+			'type': 'text',
+			'class': 'cbi-input-text',
+			'style': 'width: 100%; max-width: 42em; box-sizing: border-box;',
+			'placeholder': 'https://gh-proxy.com/'
+		});
+		acceleratorInput.value = (initialStatus && initialStatus.ok && initialStatus.accelerator) ? initialStatus.accelerator : '';
+		var saveAccelBtn = E('button', {
+			'class': 'btn cbi-button cbi-button-action',
+			'click': function(ev) { ev.preventDefault(); self.saveAccelerator(); }
+		}, '保存加速设置');
+		this._accelInput = acceleratorInput;
+		this._saveAccelBtn = saveAccelBtn;
 
 		var statusCells = {
 			active: E('td', { 'class': 'td' }, '—'),
@@ -120,6 +139,21 @@ return view.extend({
 				'从上游 release 下载并校验 honk-core / dae（QiuSimons/luci-app-daeuniverse）与 ' +
 				'concord（concord-net/concord，aarch64-unknown-linux-musl 预编译二进制）核心，直接替换本机核心，不需要重编固件。' +
 				'这里只替换二进制与 core-revision/core-version，不会替换 luci-app-daeuniverse、luci-app-nikki-concord 与脚本（保留本机 DNS 补丁）。'),
+
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, 'GitHub 加速服务器'),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title', 'for': 'daeupd-accelerator' }, '加速前缀'),
+					E('div', { 'class': 'cbi-value-field' }, [
+						acceleratorInput,
+						E('div', { 'class': 'cbi-value-description' },
+							'检查更新和下载核心时，GitHub 地址会改写成“前缀 + 原地址”，例如 https://gh-proxy.com/https://github.com/...（API 请求也走同一前缀）。' +
+							'默认 https://gh-proxy.com/；也可填 https://gh-proxy.org/ 或完整的 https://gh-proxy.com/https://github.com/ 形式（会自动截成前缀）。' +
+							'留空并保存表示直连 GitHub。保存后会立即重新检查更新。')
+					])
+				]),
+				E('div', { 'style': 'margin-top: .5em' }, [ saveAccelBtn ])
+			]),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '当前状态'),
@@ -409,6 +443,36 @@ return view.extend({
 			self.refreshButtons();
 			if (notify)
 				ui.addNotification(null, E('p', {}, self._checkError), 'danger');
+		});
+	},
+
+	saveAccelerator: function() {
+		var self = this;
+		var input = this._accelInput, btn = this._saveAccelBtn;
+		var val = String(input.value || '').trim();
+		if (val && !/^https?:\/\//i.test(val)) {
+			ui.addNotification(null, E('p', {}, '加速服务器需以 http:// 或 https:// 开头；留空表示直连 GitHub。'), 'warning');
+			return;
+		}
+		btn.disabled = true;
+		callSetAccelerator(val).then(function(res) {
+			btn.disabled = false;
+			if (!res || res.ok !== true) {
+				ui.addNotification(null, E('p', {}, '保存加速设置失败：' + ((res && res.error) || '未知错误')), 'danger');
+				return;
+			}
+			input.value = res.accelerator || '';
+			self._status.accelerator = res.accelerator || '';
+			self._check = null;
+			self._checkError = null;
+			ui.addNotification(null, E('p', {},
+				res.accelerator ? '已保存加速服务器：' + res.accelerator : '已保存：直连 GitHub（不使用加速服务器）'), 'info');
+			self.refreshCheckArea();
+			self.refreshButtons();
+			self.doCheck(false);
+		}).catch(function(err) {
+			btn.disabled = false;
+			ui.addNotification(null, E('p', {}, '保存加速设置失败：' + ((err && err.message) || err)), 'danger');
 		});
 	},
 

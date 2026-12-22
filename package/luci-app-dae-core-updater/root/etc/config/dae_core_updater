@@ -1,0 +1,2 @@
+config updater 'updater'
+	option accelerator 'https://gh-proxy.com/'
