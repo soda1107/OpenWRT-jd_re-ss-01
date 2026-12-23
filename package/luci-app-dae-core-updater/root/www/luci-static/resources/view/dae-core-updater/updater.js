@@ -373,7 +373,7 @@ return view.extend({
 			]),
 			E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, 'concord'),
-				E('td', { 'class': 'td' }, installed.concord || '未检测到'),
+				E('td', { 'class': 'td' }, (installed.concord || '未检测到') + (installed.core_version ? '（核心 ' + installed.core_version + '）' : '')),
 				E('td', { 'class': 'td' }, latest.version ? (latest.version + (latest.product_version && latest.product_version !== latest.version && latest.version.indexOf(latest.product_version) !== 0 ? '（核心 ' + latest.product_version + '）' : '')) : '未知'),
 				E('td', { 'class': 'td' }, concordRelationText(latest.relation))
 			])
