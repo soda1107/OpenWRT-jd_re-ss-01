@@ -137,8 +137,8 @@ return view.extend({
 			E('h2', {}, '代理核心更新'),
 			E('div', { 'class': 'cbi-map-descr' },
 				'从上游 release 下载并校验 honk-core / dae（QiuSimons/luci-app-daeuniverse）与 ' +
-				'concord（concord-net/concord，aarch64-unknown-linux-musl 预编译二进制）核心，直接替换本机核心，不需要重编固件。' +
-				'这里只替换二进制与 core-revision/core-version，不会替换 luci-app-daeuniverse、luci-app-nikki-concord 与脚本（保留本机 DNS 补丁）。'),
+				'concord（user-7392/nikki-concord 的 OpenWrt patched 发布包，只提取核心 concord.gz）核心，直接替换本机核心，不需要重编固件。' +
+				'这里只替换核心文件与 core-revision/core-version，不会替换 luci-app-daeuniverse、luci-app-nikki-concord、脚本与 init。'),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, 'GitHub 加速服务器'),
@@ -203,8 +203,8 @@ return view.extend({
 				]),
 				E('div', { 'class': 'cbi-map-descr', 'style': 'margin-top: .75em' },
 					'daeuniverse 组的版本门要求本机 luci-app-daeuniverse 与对应 release 中的版本一致，更新时还会比对 release 的 init 脚本；' +
-					'concord 直接取 concord-net/concord release 的 aarch64-unknown-linux-musl 预编译二进制（无变体），不做固件版本门；' +
-					'更新时会同步 core-revision/core-version，并先校验 core.sh 所需的 OpenWrt 补丁标记，不含补丁的官方二进制会被拒绝。' +
+					'concord 使用 user-7392/nikki-concord patched release 的 APK（a53 优先无后缀 APK），只提取其中已打 OpenWrt 补丁的核心 concord.gz 并同步 core-revision/core-version，不做固件版本门；' +
+					'不会替换 LuCI、脚本与 init，也无需再检查补丁标记。' +
 					'更新当前活跃核心会重启 daeuniverse 服务，更新 concord 会重启正在运行的 nikkic 服务，代理/DNS 会短暂中断；启动自检失败会自动回滚。')
 			]),
 
@@ -374,7 +374,7 @@ return view.extend({
 			E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, 'concord'),
 				E('td', { 'class': 'td' }, installed.concord || '未检测到'),
-				E('td', { 'class': 'td' }, latest.version ? (latest.version + (latest.product_version && latest.product_version !== latest.version ? '（上游 ' + latest.product_version + '）' : '')) : '未知'),
+				E('td', { 'class': 'td' }, latest.version ? (latest.version + (latest.product_version && latest.product_version !== latest.version && latest.version.indexOf(latest.product_version) !== 0 ? '（核心 ' + latest.product_version + '）' : '')) : '未知'),
 				E('td', { 'class': 'td' }, concordRelationText(latest.relation))
 			])
 		];
@@ -389,7 +389,7 @@ return view.extend({
 				'无法更新：' + (concord.gate_message || '缺少 nikki-concord 环境')));
 		} else {
 			nodes.push(E('div', { 'class': 'alert-message info' },
-				concord.gate_message || ('直接来自 ' + (concord.release_url || 'concord release') + ' 的预编译二进制')));
+				concord.gate_message || ('使用 ' + (concord.release_url || 'nikki-concord') + ' 的 patched release，只提取核心 concord.gz')));
 			if (concord.message)
 				nodes.push(E('div', { 'class': 'cbi-map-descr' }, '状态：' + concord.message));
 		}
@@ -496,9 +496,9 @@ return view.extend({
 				warn.push('更新当前活跃核心（' + active + '）会重启 daeuniverse 服务，代理/DNS 将短暂中断；启动自检失败会自动回滚。');
 			}
 			if (target === 'concord' || target === 'all') {
-				warn.push('将从 concord-net/concord 更新 concord 到 ' + (concordLatest.version || '上游最新') +
-					'（替换 /usr/libexec/nikkic/concord 并同步 core-revision/core-version）；更新会重启正在运行的 nikkic 服务，代理将短暂中断；启动自检失败会自动回滚。');
-				warn.push('会先校验上游二进制是否包含 nikki-concord 所需的 OpenWrt 补丁；官方 concord 发布不含补丁时会被拒绝，不会改动现有核心。');
+				warn.push('将从 user-7392/nikki-concord 更新 concord 到 ' + (concordLatest.version || '最新 patched 发布') +
+					'（下载对应 patched APK，只替换 /usr/libexec/nikkic/concord.gz 并同步 core-revision/core-version、记录发布版本）；更新会重启正在运行的 nikkic 服务，代理将短暂中断；启动自检失败会自动回滚。');
+				warn.push('不会替换 luci-app-nikki-concord、LuCI、脚本与 init；只使用该仓库已适配 OpenWrt 的核心。');
 				if (concordLatest.relation === 'older') {
 					warn.push('注意：本机 concord ' + ((concordChk.installed || {}).concord || '?') +
 						' 高于 release 的 ' + (concordLatest.version || '?') + '，此操作会回退到 release 版本。');
@@ -511,7 +511,7 @@ return view.extend({
 			if (target === 'all' || target === active)
 				msg += '\n\n回滚当前活跃核心会重启 daeuniverse 服务。';
 			if (target === 'concord' || target === 'all')
-				msg += '\n回滚 concord 会重启正在运行的 nikkic 服务（没有备份时恢复固件自带的 concord.gz 核心）。';
+				msg += '\n回滚 concord 会重启正在运行的 nikkic 服务，只恢复上次更新前的核心与版本记录。';
 		}
 		if (!window.confirm(msg))
 			return;
