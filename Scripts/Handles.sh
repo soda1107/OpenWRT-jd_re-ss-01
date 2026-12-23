@@ -42,29 +42,6 @@ fi
 FIX "mini-diskmanager" "$PACKAGE_PATH/luci-app-mini-diskmanager" sed -i "s/services/system/g" \
 	"$PACKAGE_PATH/luci-app-mini-diskmanager/luci-app-mini-diskmanager/root/usr/share/luci/menu.d/luci-app-mini-diskmanager.json"
 
-TS_FILE="$(find "$FEEDS_PATH/packages" -maxdepth 3 -type f -wholename '*/tailscale/Makefile' -print -quit 2>/dev/null)"
-TS_DIR="$PACKAGE_PATH/luci-app-tailscale"
-# 官方 tailscale 与 luci-app-tailscale 装同一批 init/config，删掉官方那几行
-if [ -f "$TS_FILE" ] && [ -d "$TS_DIR" ]; then
-	echo " "
-	[ -n "$(find "$TS_DIR" -path '*/init.d/tailscale' -print -quit 2>/dev/null)" ] &&
-		[ -n "$(find "$TS_DIR" -path '*/config/tailscale' -print -quit 2>/dev/null)" ] ||
-		{ echo "::error::luci-app-tailscale 缺少 init.d/tailscale 或 config/tailscale，无法判断是否与官方包冲突"; exit 1; }
-	before="$(grep -cE 'etc/(init\.d|config)/tailscale' "$TS_FILE" 2>/dev/null || true)"
-	before="${before:-0}"
-	sed -i -E '/(tailscale\.(init|conf)|(init\.d|config)\/tailscale)/d' "$TS_FILE"
-	after="$(grep -cE 'etc/(init\.d|config)/tailscale' "$TS_FILE" 2>/dev/null || true)"
-	after="${after:-0}"
-	if [ "$after" -eq 0 ]; then
-		echo "tailscale has been fixed!（删除 $before 行）"
-	else
-		echo "::error::tailscale 补丁未生效：仍有 $after 行指向 /etc/init.d 或 /etc/config"
-		exit 1
-	fi
-elif [ -f "$TS_FILE" ]; then
-	echo "::warning::luci-app-tailscale 未就位，保留官方 tailscale 的 init/config"
-fi
-
 FILES_DST="$PACKAGE_PATH/../files"
 if mkdir -p "$FILES_DST" && cp -Rp "$WORKSPACE/files/." "$FILES_DST/"; then
 	echo " "
