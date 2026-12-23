@@ -3,14 +3,14 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-dae-core-updater
-PKG_VERSION:=1.3.0
+PKG_VERSION:=1.4.0
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 
-LUCI_TITLE:=LuCI support for updating DAE Universe / Nikki Concord core binaries
-LUCI_DESCRIPTION:=Download, verify and install honk-core, dae and patched nikki-concord cores without rebuilding the firmware.
+LUCI_TITLE:=LuCI support for updating DAE Universe core binaries
+LUCI_DESCRIPTION:=Download, verify and install honk-core and dae binaries from upstream releases without rebuilding the firmware.
 LUCI_PKGARCH:=all
-LUCI_DEPENDS:=+luci-base +rpcd +curl +ca-bundle +jsonfilter +apk-openssl +libstdcpp +libgcc
+LUCI_DEPENDS:=+luci-base +rpcd +curl +ca-bundle +jsonfilter +apk-openssl
 
 define Package/luci-app-dae-core-updater/conffiles
 /etc/config/dae_core_updater

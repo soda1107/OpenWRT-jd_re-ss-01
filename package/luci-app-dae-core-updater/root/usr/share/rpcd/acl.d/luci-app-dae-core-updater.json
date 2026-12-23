@@ -1,6 +1,6 @@
 {
 	"luci-app-dae-core-updater": {
-		"description": "Grant access to the DAE Universe / Nikki Concord core updater",
+		"description": "Grant access to the DAE Universe core updater",
 		"read": {
 			"ubus": {
 				"luci.dae-core-updater": [ "status", "check" ]
@@ -12,13 +12,9 @@
 					"set_accelerator",
 					"update_honk",
 					"update_dae",
-					"update_concord",
-					"update_clash",
 					"update_all",
 					"rollback_honk",
 					"rollback_dae",
-					"rollback_concord",
-					"rollback_clash",
 					"rollback_all"
 				]
 			}

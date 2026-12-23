@@ -1,42 +1,24 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# 只替换 honk-core / dae / concord 二进制；luci-app-daeuniverse、luci-app-nikki-concord 与脚本留在固件里。
+# 只替换 honk-core / dae 二进制；luci-app-daeuniverse、脚本与 init 留在固件里。
+# concord 由 luci-app-nikki-concord 自带更新功能管理，不在本插件内更新。
 
 API_URL="${DAEUP_API_URL:-https://api.github.com/repos/QiuSimons/luci-app-daeuniverse/releases/latest}"
-CONCORD_API_URL="${DAEUP_CONCORD_API_URL:-https://api.github.com/repos/user-7392/nikki-concord/releases/latest}"
-CONCORD_REPO="${DAEUP_CONCORD_REPO:-user-7392/nikki-concord}"
-CONCORD_ARCH="${DAEUP_CONCORD_ARCH:-$(cat /etc/apk/arch 2>/dev/null || true)}"
-if [ -z "$CONCORD_ARCH" ]; then
-	case "$(uname -m 2>/dev/null)" in
-		aarch64) CONCORD_ARCH=aarch64_cortex-a53 ;;
-		x86_64) CONCORD_ARCH=x86_64 ;;
-		*) CONCORD_ARCH=unknown ;;
-	esac
-fi
-CONCORD_CORE_DIR="${DAEUP_CONCORD_CORE_DIR:-/usr/libexec/nikkic}"
-CONCORD_BIN="$CONCORD_CORE_DIR/concord"
-CONCORD_GZ="$CONCORD_CORE_DIR/concord.gz"
-CONCORD_REVISION_FILE="$CONCORD_CORE_DIR/core-revision"
-CONCORD_VERSION_FILE="$CONCORD_CORE_DIR/core-version"
-NIKKI_PACKAGE="${DAEUP_NIKKI_PACKAGE:-luci-app-nikki-concord}"
 BIN_DIR="${DAEUP_BIN_DIR:-/usr/bin}"
 STATE_DIR="${DAEUP_STATE_DIR:-/usr/lib/dae-core-updater}"
 BACKUP_DIR="$STATE_DIR/backup"
-CONCORD_STATE="${DAEUP_CONCORD_STATE:-$STATE_DIR/concord.state}"
 RUN_DIR="${DAEUP_RUN_DIR:-/tmp/dae-core-updater}"
 INIT_SCRIPT="${DAEUP_INIT_SCRIPT:-/etc/init.d/daeuniverse}"
 SERVICE_SCRIPT="${DAEUP_SERVICE_SCRIPT:-/etc/init.d/daeuniverse}"
-CONCORD_SERVICE_SCRIPT="${DAEUP_CONCORD_SERVICE_SCRIPT:-/etc/init.d/nikkic}"
 JOB_STATE="$RUN_DIR/job.state"
 JOB_LOG="$RUN_DIR/job.log"
 JOB_LOCK="$RUN_DIR/job.lock"
 RELEASE_JSON="$RUN_DIR/release.json"
-CONCORD_RELEASE_JSON="$RUN_DIR/concord-release.json"
 ACCEL_DEFAULT="${DAEUP_ACCELERATOR_DEFAULT:-https://gh-proxy.com/}"
 UCI_DIR="${DAEUP_UCI_DIR:-/etc/config}"
 UCI_CONF="${DAEUP_UCI_CONF:-dae_core_updater}"
 
-# 下载 + 备份旧二进制（honk/dae/concord）的峰值约 190MB，再加余量
+# 下载 + 备份旧二进制（honk/dae）的峰值约 190MB，再加余量
 MIN_FREE_KB=300000
 
 now() { date +%s; }
@@ -174,30 +156,20 @@ wire_url() {
 core_bin() {
 	case "$1" in
 		dae) printf 'dae\n' ;;
-		concord) printf 'concord\n' ;;
 		*) printf 'honk-core\n' ;;
 	esac
 }
 
 core_path() {
-	case "$1" in
-		concord) printf '%s\n' "$CONCORD_BIN" ;;
-		*) printf '%s/%s\n' "$BIN_DIR" "$(core_bin "$1")" ;;
-	esac
+	printf '%s/%s\n' "$BIN_DIR" "$(core_bin "$1")"
 }
 
 service_name() {
-	case "$1" in
-		concord) printf 'nikkic\n' ;;
-		*) printf 'daeuniverse\n' ;;
-	esac
+	printf 'daeuniverse\n'
 }
 
 service_script() {
-	case "$1" in
-		concord) printf '%s\n' "$CONCORD_SERVICE_SCRIPT" ;;
-		*) printf '%s\n' "$SERVICE_SCRIPT" ;;
-	esac
+	printf '%s\n' "$SERVICE_SCRIPT"
 }
 
 active_core() {
@@ -214,10 +186,7 @@ installed_luci() {
 		awk '$1 ~ /^luci-app-daeuniverse-[0-9]/ { sub(/^luci-app-daeuniverse-/, "", $1); print $1; exit }'
 }
 
-installed_concord_pkg() {
-	apk list --installed 2>/dev/null |
-		awk -v p="$NIKKI_PACKAGE" '$1 ~ ("^" p "-[0-9]") { sub("^" p "-", "", $1); print $1; exit }'
-}
+
 
 bin_version() {
 	local bin="$2"
@@ -235,56 +204,13 @@ read_dae_commit() {
 	bin_version dae "$BIN_DIR/dae" | grep -E '^[0-9a-f]{7,40}$'
 }
 
-read_concord_core_version() {
-	local v=""
-	[ -f "$CONCORD_VERSION_FILE" ] && v="$(head -n 1 "$CONCORD_VERSION_FILE" 2>/dev/null | tr -d ' \t\r\n')"
-	printf '%s' "$v" | grep -Eq '^[0-9][0-9A-Za-z.+-]*$' && printf '%s\n' "$v"
-}
-
-concord_state_get() {
-	meta_get "$1" "$CONCORD_STATE"
-}
-
-concord_state_valid() {
-	local rel rev sver cur_rev cur_ver
-	[ -f "$CONCORD_STATE" ] || return 1
-	rel="$(concord_state_get release)"
-	rev="$(concord_state_get core_revision)"
-	sver="$(concord_state_get core_version)"
-	cur_rev="$(head -n 1 "$CONCORD_REVISION_FILE" 2>/dev/null | tr -d ' \t\r\n')"
-	cur_ver="$(read_concord_core_version)"
-	printf '%s' "$rel" | grep -Eq '^[0-9][0-9A-Za-z.]*-r[0-9]+$' || return 1
-	[ -n "$rev" ] && [ "$rev" = "$cur_rev" ] || return 1
-	[ -n "$sver" ] && [ "$sver" = "$cur_ver" ] || return 1
-	return 0
-}
-
-installed_concord_release() {
-	if concord_state_valid; then
-		concord_state_get release
-	else
-		installed_concord_pkg
-	fi
-}
-
-read_concord_version() {
-	installed_concord_release
-}
-
-concord_release_to_ver() {
-	case "$1" in
-		*-r[0-9]*) printf '%s.%s\n' "${1%-r*}" "${1##*-r}" ;;
-		*) printf '%s\n' "$1" ;;
-	esac
-}
-
 current_commit() {
 	case "$1" in
 		honk) read_honk_commit ;;
 		dae) read_dae_commit ;;
-		concord) read_concord_version ;;
 	esac
 }
+
 
 backup_commit() {
 	[ -f "$BACKUP_DIR/$1.meta" ] || return 0
@@ -420,19 +346,17 @@ job_json() {
 
 status_cmd() {
 	ensure_run_dir
-	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","installed_nikki":"%s","accelerator":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"},"concord":{"version":"%s","backup_version":"%s"}},"job":%s}\n' \
+	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","accelerator":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"}},"job":%s}\n' \
 		"$(active_core)" \
 		"$(json_escape "$(installed_luci)")" \
-		"$(json_escape "$(installed_concord_pkg)")" \
 		"$(json_escape "$(display_accelerator)")" \
 		"$(json_escape "$(read_honk_commit)")" \
 		"$(json_escape "$(backup_commit honk-core)")" \
 		"$(json_escape "$(read_dae_commit)")" \
 		"$(json_escape "$(backup_commit dae)")" \
-		"$(json_escape "$(read_concord_version)")" \
-		"$(json_escape "$(backup_commit concord)")" \
 		"$(job_json)"
 }
+
 
 set_accelerator_cmd() {
 	local raw="${1:-}" norm save conf
@@ -486,9 +410,7 @@ fetch_release() {
 	fetch_json "$API_URL" "$RELEASE_JSON"
 }
 
-fetch_concord_release() {
-	fetch_json "$CONCORD_API_URL" "$CONCORD_RELEASE_JSON"
-}
+
 
 parse_release() {
 	local json="$1" rest hp dp i an au ad asz ad_hash hver dver
@@ -579,69 +501,6 @@ parse_release() {
 	return 0
 }
 
-# 解析 user-7392/nikki-concord patched 发布：tag v<ver>-r<rel>，下载对应架构 APK 后只提取核心
-parse_concord_release() {
-	local json="$1" t pkgver product build i an au ad asz apiu base want cands
-	[ -f "$json" ] || return 1
-	rel_concord_tag="$(jsonfilter -i "$json" -e '@.tag_name' 2>/dev/null)"
-	rel_concord_name="$(jsonfilter -i "$json" -e '@.name' 2>/dev/null)"
-	rel_concord_published="$(jsonfilter -i "$json" -e '@.published_at' 2>/dev/null)"
-	rel_concord_url="$(jsonfilter -i "$json" -e '@.html_url' 2>/dev/null)"
-	case "$rel_concord_tag" in
-		v*) ;;
-		*) return 1 ;;
-	esac
-	t="${rel_concord_tag#v}"
-	printf '%s' "$t" | grep -Eq '^[0-9][0-9A-Za-z.]*-r[0-9]+$' || return 1
-	pkgver="$t"
-	product="${pkgver%-r*}"
-	build="${pkgver##*-r}"
-	printf '%s' "$product" | grep -Eq '^[0-9][0-9A-Za-z.]*$' || return 1
-	rel_concord_pkgver="$pkgver"
-	rel_concord_product="$product"
-	rel_concord_build="$build"
-	[ -n "$rel_concord_url" ] ||
-		rel_concord_url="https://github.com/${CONCORD_REPO}/releases/tag/${rel_concord_tag}"
-
-	base="luci-app-nikki-concord-${pkgver}"
-	case "$CONCORD_ARCH" in
-		aarch64_cortex-a53) cands="$base.apk ${base}_aarch64_cortex-a53.apk" ;;
-		*) cands="${base}_${CONCORD_ARCH}.apk" ;;
-	esac
-	asset_concord_name=""
-	asset_concord_url=""
-	asset_concord_api_url=""
-	asset_concord_digest=""
-	asset_concord_size=0
-	i=0
-	while :; do
-		an="$(jsonfilter -i "$json" -e "@.assets[$i].name" 2>/dev/null)" || break
-		[ -n "$an" ] || break
-		for want in $cands; do
-			if [ "$an" = "$want" ]; then
-				au="$(jsonfilter -i "$json" -e "@.assets[$i].browser_download_url" 2>/dev/null)"
-				apiu="$(jsonfilter -i "$json" -e "@.assets[$i].url" 2>/dev/null)"
-				ad="$(jsonfilter -i "$json" -e "@.assets[$i].digest" 2>/dev/null)"
-				asz="$(jsonfilter -i "$json" -e "@.assets[$i].size" 2>/dev/null)"
-				asset_concord_name="$an"
-				asset_concord_url="$au"
-				asset_concord_api_url="$apiu"
-				asset_concord_digest="${ad#sha256:}"
-				asset_concord_size="${asz:-0}"
-				break 2
-			fi
-		done
-		i=$((i + 1))
-	done
-	[ -n "$asset_concord_url" ] || return 1
-	printf '%s' "$asset_concord_digest" | grep -Eq '^[0-9a-f]{64}$' || return 1
-	case "$asset_concord_size" in
-		'' | *[!0-9]*) return 1 ;;
-	esac
-	[ "$asset_concord_size" -gt 0 ] || return 1
-	return 0
-}
-
 check_daeuniverse_json() {
 	local lv hc dc core_only gate_msg hu du
 	if ! fetch_release; then
@@ -686,136 +545,24 @@ check_daeuniverse_json() {
 		"$(json_escape "$gate_msg")"
 }
 
-check_concord_json() {
-	local nv cc core_ver nv_pkg cmp update relation msg rel_ver cur_rev cur_sha core_only gate_msg healthy state_valid
-	if ! fetch_concord_release; then
-		printf '{"ok":false,"error":"无法获取 concord release 信息（GitHub API 或加速服务器不可达/限流）"}'
-		return 0
-	fi
-	if ! parse_concord_release "$CONCORD_RELEASE_JSON"; then
-		printf '{"ok":false,"error":"无法解析 concord 最新 release，或缺少 %s 的 patched APK 资产"}' "$CONCORD_ARCH"
-		return 0
-	fi
 
-	rel_ver="$rel_concord_pkgver"
-	nv="$(installed_concord_pkg)"
-	cc="$(read_concord_version)"
-	core_ver="$(read_concord_core_version)"
-	state_valid=0
-	concord_state_valid && state_valid=1
-	if [ -n "$nv" ] && [ -d "$CONCORD_CORE_DIR" ] && [ -x "$CONCORD_SERVICE_SCRIPT" ] &&
-		[ -f "$CONCORD_REVISION_FILE" ] && [ -f "$CONCORD_VERSION_FILE" ] &&
-		{ [ -f "$CONCORD_GZ" ] || [ -f "$CONCORD_BIN" ]; }; then
-		core_only=true
-		gate_msg="使用 ${CONCORD_REPO} 的 patched 发布包（${rel_concord_tag}），只提取并替换核心 concord.gz 与 core-revision/core-version，不动 LuCI、脚本和 init；不做固件版本门"
-	else
-		core_only=false
-		gate_msg="本机未安装 ${NIKKI_PACKAGE} 或缺少 nikkic 核心元数据，无法更新 concord 核心，请先刷入包含 nikki-concord 的固件"
-	fi
-
-	cur_rev="$(head -n 1 "$CONCORD_REVISION_FILE" 2>/dev/null | tr -d ' \t\r\n')"
-	cur_sha="$(current_concord_sha)"
-	healthy=false
-	[ -n "$cur_sha" ] && [ "$cur_sha" = "$cur_rev" ] && healthy=true
-	if [ "$state_valid" = 0 ]; then
-		update=true
-		relation="unknown"
-		if [ -n "$cc" ]; then
-			msg="尚未记录可验证的已安装 patched 发布版本（固件包 ${cc}），可重新安装 ${rel_ver} 校准状态"
-		else
-			msg="本机未检测到可验证的 concord 发布状态，可安装 ${rel_ver}"
-		fi
-	elif [ -z "$cc" ]; then
-		update=true
-		relation="unknown"
-		msg="本机未检测到 concord 发布版本，可安装"
-	elif [ "$cc" = "$rel_ver" ]; then
-		if [ "$healthy" = true ]; then
-			update=false
-			relation="same"
-			msg="已是最新（${rel_ver}）"
-		else
-			update=true
-			relation="different"
-			msg="与最新发布版本相同，但本机 concord.gz 与 core-revision 校验不一致，可重新安装"
-		fi
-	else
-		cmp="$(ver_cmp "$(concord_release_to_ver "$rel_ver")" "$(concord_release_to_ver "$cc")")"
-		case "$cmp" in
-			0)
-				update=true
-				relation="different"
-				msg="版本号与最新发布等价但字符串不同，可重新安装"
-				;;
-			1)
-				update=true
-				relation="newer"
-				msg="可更新"
-				;;
-			*)
-				update=true
-				relation="older"
-				msg="本机版本高于最新 patched 发布，更新会回退到 release 版本"
-				;;
-		esac
-	fi
-	nv_pkg="$NIKKI_PACKAGE"
-
-	printf '{"ok":true,"tag":"%s","name":"%s","published_at":"%s","release_url":"%s","core_only":%s,"gate_message":"%s","installed":{"concord":"%s","core_version":"%s","nikki":"%s","package":"%s","sha256":"%s","revision":"%s"},"latest":{"version":"%s","product_version":"%s","build":"%s","update":%s,"relation":"%s","size":%s,"asset":"%s"},"message":"%s"}' \
-		"$(json_escape "$rel_concord_tag")" \
-		"$(json_escape "$rel_concord_name")" \
-		"$(json_escape "$rel_concord_published")" \
-		"$(json_escape "$rel_concord_url")" \
-		"$core_only" \
-		"$(json_escape "$gate_msg")" \
-		"$(json_escape "$cc")" \
-		"$(json_escape "$core_ver")" \
-		"$(json_escape "$nv")" \
-		"$(json_escape "$nv_pkg")" \
-		"$(json_escape "$cur_sha")" \
-		"$(json_escape "$cur_rev")" \
-		"$(json_escape "$rel_ver")" \
-		"$(json_escape "$rel_concord_product")" \
-		"$(json_escape "$rel_concord_build")" \
-		"$update" \
-		"$relation" \
-		"$asset_concord_size" \
-		"$(json_escape "$asset_concord_name")" \
-		"$(json_escape "$msg")"
-}
 
 check_cmd() {
-	local dae_json concord_json dae_out concord_out p1 p2
+	local dae_json
 	ensure_run_dir
 	if ! current_accelerator >/dev/null 2>&1; then
 		printf '{"ok":false,"error":"加速服务器地址无效：请填写 http(s):// 开头的前缀，或留空直连 GitHub"}\n'
 		return 0
 	fi
-	dae_out="$RUN_DIR/check-dae.$$"
-	concord_out="$RUN_DIR/check-concord.$$"
-	rm -f "$dae_out" "$concord_out"
-	(
-		check_daeuniverse_json > "$dae_out" 2>/dev/null
-	) &
-	p1=$!
-	(
-		check_concord_json > "$concord_out" 2>/dev/null
-	) &
-	p2=$!
-	wait "$p1" 2>/dev/null || true
-	wait "$p2" 2>/dev/null || true
-	dae_json="$(cat "$dae_out" 2>/dev/null)"
-	concord_json="$(cat "$concord_out" 2>/dev/null)"
-	rm -f "$dae_out" "$concord_out"
-	[ -n "$dae_json" ] || dae_json='{"ok":false,"error":"检查进程异常退出"}'
-	[ -n "$concord_json" ] || concord_json='{"ok":false,"error":"检查进程异常退出"}'
-	printf '{"ok":true,"daeuniverse":%s,"concord":%s}\n' "$dae_json" "$concord_json"
+	dae_json="$(check_daeuniverse_json)"
+	printf '{"ok":true,"daeuniverse":%s}\n' "$dae_json"
 }
+
 
 download_file() {
 	local url="$1" dest="$2" target
 	target="$(wire_url "$url")" || return 1
-	# 架构 APK 约 19MB，GitHub/加速站可能只有几十 KB/s；后台任务给足时间并检测卡死
+	# 大文件经 GitHub/加速站可能只有几十 KB/s；后台任务给足时间并检测卡死
 	curl -fsSL --retry 2 --retry-delay 3 --connect-timeout 15 --max-time 3600 \
 		--speed-limit 512 --speed-time 180 \
 		-H 'User-Agent: luci-app-dae-core-updater' \
@@ -826,44 +573,10 @@ download_file() {
 	mv -f "$dest.part" "$dest" || return 1
 }
 
-download_concord_apk() {
-	local dest="$1" want="$2" api_ok=0 rel_ok=0
-	case "$asset_concord_api_url" in https://api.github.com/*) api_ok=1 ;; esac
-	case "$asset_concord_url" in https://github.com/* | http://github.com/*) rel_ok=1 ;; esac
-	if [ "$api_ok" = 1 ] && [ "$rel_ok" = 1 ]; then
-		log "尝试直连 GitHub API 资产地址（可能比加速下载更快）..."
-		if curl -fsSL --retry 1 --retry-delay 3 --connect-timeout 8 --max-time 1800 \
-			--speed-limit 1024 --speed-time 60 \
-			-H 'Accept: application/octet-stream' \
-			-H 'User-Agent: luci-app-dae-core-updater' \
-			-o "$dest.part" "$asset_concord_api_url" 2>/dev/null; then
-			if [ "$(sha256_file "$dest.part")" = "$want" ]; then
-				mv -f "$dest.part" "$dest" || return 1
-				return 0
-			fi
-			rm -f "$dest.part"
-			log "直连下载的 APK 校验失败，改用 GitHub 加速服务器重试..."
-		else
-			rm -f "$dest.part"
-			log "直连 GitHub API 资产地址失败，改用 GitHub 加速服务器下载..."
-		fi
-	fi
-	download_file "$asset_concord_url" "$dest"
-}
+
 
 sha256_file() {
 	sha256sum "$1" 2>/dev/null | awk '{ print $1 }'
-}
-
-# 无明文 concord 时以固件 gz 解压结果为准，不能只信可被同步改写的 core-revision
-current_concord_sha() {
-	local sha=""
-	if [ -f "$CONCORD_BIN" ]; then
-		sha="$(sha256_file "$CONCORD_BIN")"
-	elif [ -f "$CONCORD_CORE_DIR/concord.gz" ]; then
-		sha="$(gzip -dc "$CONCORD_CORE_DIR/concord.gz" 2>/dev/null | sha256sum 2>/dev/null | awk '{ print $1 }')"
-	fi
-	printf '%s' "$sha"
 }
 
 verify_digest() {
@@ -951,10 +664,6 @@ stage_core() {
 
 backup_current() {
 	local core="$1" bin src cur
-	if [ "$core" = "concord" ]; then
-		backup_concord
-		return $?
-	fi
 	bin="$(core_bin "$core")"
 	src="$BIN_DIR/$bin"
 	[ -f "$src" ] || {
@@ -979,10 +688,6 @@ backup_current() {
 
 restore_core() {
 	local core="$1" bin
-	if [ "$core" = "concord" ]; then
-		restore_concord
-		return $?
-	fi
 	bin="$(core_bin "$core")"
 	[ -f "$BACKUP_DIR/$bin" ] || return 1
 	mv -f "$BACKUP_DIR/$bin" "$BIN_DIR/$bin" || return 1
@@ -1005,137 +710,11 @@ write_value_file() {
 	return 0
 }
 
-write_concord_state() {
-	local rel="$1" rev="$2" ver="$3" tmp="$CONCORD_STATE.tmp.$$"
-	mkdir -p "$(dirname "$CONCORD_STATE")" 2>/dev/null
-	printf 'release=%s\ncore_revision=%s\ncore_version=%s\n' "$rel" "$rev" "$ver" > "$tmp" || {
-		rm -f "$tmp"
-		return 1
-	}
-	chmod 0644 "$tmp" 2>/dev/null
-	mv -f "$tmp" "$CONCORD_STATE" || {
-		rm -f "$tmp"
-		return 1
-	}
-	return 0
-}
 
-backup_concord() {
-	local old_rel old_core old_rev had_binary=0 had_gz=0 had_state=0 tmp f
-	[ -d "$CONCORD_CORE_DIR" ] || {
-		log "找不到目录 $CONCORD_CORE_DIR"
-		return 1
-	}
-	old_rel="$(installed_concord_release)"
-	old_core="$(read_concord_core_version)"
-	old_rev="$(head -n 1 "$CONCORD_REVISION_FILE" 2>/dev/null | tr -d ' \t\r\n')"
-	mkdir -p "$BACKUP_DIR" || return 1
-	tmp="$(mktemp -d "$BACKUP_DIR/concord.new.XXXXXX")" || {
-		log "创建 concord 备份临时目录失败"
-		return 1
-	}
-	if [ -f "$CONCORD_GZ" ]; then
-		cp -p "$CONCORD_GZ" "$tmp/concord.gz" || {
-			log "备份 concord.gz 失败"
-			rm -rf "$tmp"
-			return 1
-		}
-		had_gz=1
-	fi
-	if [ -f "$CONCORD_BIN" ]; then
-		cp -p "$CONCORD_BIN" "$tmp/concord.bin" || {
-			log "备份 concord 失败"
-			rm -rf "$tmp"
-			return 1
-		}
-		had_binary=1
-	fi
-	if [ -f "$CONCORD_REVISION_FILE" ]; then
-		cp -p "$CONCORD_REVISION_FILE" "$tmp/concord.core-revision" || { rm -rf "$tmp"; return 1; }
-	fi
-	if [ -f "$CONCORD_VERSION_FILE" ]; then
-		cp -p "$CONCORD_VERSION_FILE" "$tmp/concord.core-version" || { rm -rf "$tmp"; return 1; }
-	fi
-	if [ -f "$CONCORD_STATE" ]; then
-		cp -p "$CONCORD_STATE" "$tmp/concord.state" || { rm -rf "$tmp"; return 1; }
-		had_state=1
-	fi
-	{
-		printf 'commit=%s\n' "$old_rel"
-		printf 'release=%s\n' "$old_rel"
-		printf 'core_version=%s\n' "$old_core"
-		printf 'core_revision=%s\n' "$old_rev"
-		printf 'had_binary=%s\n' "$had_binary"
-		printf 'had_gz=%s\n' "$had_gz"
-		printf 'had_state=%s\n' "$had_state"
-		printf 'saved_at=%s\n' "$(now)"
-	} > "$tmp/concord.meta" || { rm -rf "$tmp"; return 1; }
 
-	rm -f "$BACKUP_DIR/concord.meta" "$BACKUP_DIR/concord.gz" "$BACKUP_DIR/concord.bin" \
-		"$BACKUP_DIR/concord.core-revision" "$BACKUP_DIR/concord.core-version" "$BACKUP_DIR/concord.state" \
-		"$BACKUP_DIR/concord"
-	for f in concord.gz concord.bin concord.core-revision concord.core-version concord.state; do
-		if [ -f "$tmp/$f" ]; then
-			mv -f "$tmp/$f" "$BACKUP_DIR/$f" || { rm -rf "$tmp"; return 1; }
-		fi
-	done
-	mv -f "$tmp/concord.meta" "$BACKUP_DIR/concord.meta" || { rm -rf "$tmp"; return 1; }
-	rmdir "$tmp" 2>/dev/null
-	return 0
-}
 
-restore_concord() {
-	local had_binary had_gz had_state old_rev old_core
-	[ -f "$BACKUP_DIR/concord.meta" ] || return 1
-	had_binary="$(meta_get had_binary "$BACKUP_DIR/concord.meta")"
-	had_gz="$(meta_get had_gz "$BACKUP_DIR/concord.meta")"
-	had_state="$(meta_get had_state "$BACKUP_DIR/concord.meta")"
-	old_rev="$(meta_get core_revision "$BACKUP_DIR/concord.meta")"
-	old_core="$(meta_get core_version "$BACKUP_DIR/concord.meta")"
-	if grep -q '^had_gz=' "$BACKUP_DIR/concord.meta"; then
-		if [ "$had_gz" = "1" ]; then
-			[ -f "$BACKUP_DIR/concord.gz" ] || return 1
-			mv -f "$BACKUP_DIR/concord.gz" "$CONCORD_GZ" || return 1
-			chmod 0644 "$CONCORD_GZ" 2>/dev/null
-		else
-			rm -f "$CONCORD_GZ"
-		fi
-	fi
-	if [ "$had_binary" = "1" ]; then
-		if [ -f "$BACKUP_DIR/concord.bin" ]; then
-			mv -f "$BACKUP_DIR/concord.bin" "$CONCORD_BIN" || return 1
-		elif [ -f "$BACKUP_DIR/concord" ]; then
-			mv -f "$BACKUP_DIR/concord" "$CONCORD_BIN" || return 1
-		else
-			return 1
-		fi
-		chmod 0755 "$CONCORD_BIN" 2>/dev/null
-	else
-		rm -f "$CONCORD_BIN"
-	fi
-	if [ -f "$BACKUP_DIR/concord.core-revision" ]; then
-		mv -f "$BACKUP_DIR/concord.core-revision" "$CONCORD_REVISION_FILE" || return 1
-	elif [ -n "$old_rev" ]; then
-		write_value_file "$CONCORD_REVISION_FILE" "$old_rev" || return 1
-	fi
-	if [ -f "$BACKUP_DIR/concord.core-version" ]; then
-		mv -f "$BACKUP_DIR/concord.core-version" "$CONCORD_VERSION_FILE" || return 1
-	elif [ -n "$old_core" ]; then
-		write_value_file "$CONCORD_VERSION_FILE" "$old_core" || return 1
-	fi
-	if grep -q '^had_state=' "$BACKUP_DIR/concord.meta"; then
-		if [ "$had_state" = "1" ]; then
-			[ -f "$BACKUP_DIR/concord.state" ] || return 1
-			mv -f "$BACKUP_DIR/concord.state" "$CONCORD_STATE" || return 1
-		else
-			rm -f "$CONCORD_STATE"
-		fi
-	fi
-	rm -f "$BACKUP_DIR/concord.meta" "$BACKUP_DIR/concord" "$BACKUP_DIR/concord.gz" \
-		"$BACKUP_DIR/concord.bin" "$BACKUP_DIR/concord.core-revision" \
-		"$BACKUP_DIR/concord.core-version" "$BACKUP_DIR/concord.state"
-	return 0
-}
+
+
 
 wait_service_ready() {
 	local bin="$1" svc="$2" name="$3" i=1 ok=0
@@ -1292,128 +871,11 @@ update_daeuniverse_group() {
 	return 0
 }
 
-stage_concord_apk() {
-	local apk="$1" stage="$2" root gz rev core_ver actual hdr machine header
-	[ -s "$apk" ] || { log "concord APK 下载文件为空"; return 1; }
-	rm -rf "$stage"
-	mkdir -p "$stage/root" || return 1
-	if ! apk extract --allow-untrusted --destination "$stage/root" "$apk" >/dev/null 2>&1; then
-		log "concord release APK 解包失败"
-		return 1
-	fi
-	root="$stage/root"
-	gz="$root/usr/libexec/nikkic/concord.gz"
-	[ -s "$gz" ] || { log "concord release APK 缺少 usr/libexec/nikkic/concord.gz"; return 1; }
-	rev="$(head -n 1 "$root/usr/libexec/nikkic/core-revision" 2>/dev/null | tr -d ' \t\r\n')"
-	core_ver="$(head -n 1 "$root/usr/libexec/nikkic/core-version" 2>/dev/null | tr -d ' \t\r\n')"
-	printf '%s' "$rev" | grep -Eq '^[0-9a-f]{64}$' || { log "concord APK 内 core-revision 格式无效"; return 1; }
-	printf '%s' "$core_ver" | grep -Eq '^[0-9][0-9A-Za-z.+-]*$' || { log "concord APK 内 core-version 格式无效"; return 1; }
-	actual="$(gzip -dc "$gz" 2>/dev/null | sha256sum 2>/dev/null | awk '{ print $1 }')"
-	[ "$actual" = "$rev" ] || { log "concord core.gz 解压后的 sha256 与包内 core-revision 不一致"; return 1; }
-	header="$stage/header"
-	gzip -dc "$gz" 2>/dev/null | head -c 20 > "$header" 2>/dev/null
-	hdr="$(hexdump -v -e '1/1 "%02x"' "$header" 2>/dev/null)"
-	case "$hdr" in
-		7f454c460201*) ;;
-		*) log "concord 核心不是 ELF64 小端可执行文件"; return 1 ;;
-	esac
-	machine="$(printf '%s' "$hdr" | cut -c37-40)"
-	case "$CONCORD_ARCH" in
-		aarch64*)
-			[ "$machine" = "b700" ] || { log "concord 核心 ELF 架构与 $CONCORD_ARCH 不匹配（e_machine=$machine）"; return 1; }
-			;;
-		x86_64*)
-			[ "$machine" = "3e00" ] || { log "concord 核心 ELF 架构与 $CONCORD_ARCH 不匹配（e_machine=$machine）"; return 1; }
-			;;
-	esac
-	log "concord patched APK 校验通过：核心版本 ${core_ver}，sha256 ${rev}"
-	return 0
-}
 
-concord_rollback_or_die() {
-	if ! restore_core concord; then
-		log "回滚 concord 失败"
-		die "$1，且回滚失败，请检查 $CONCORD_CORE_DIR"
-	fi
-	die "$1，已回滚"
-}
 
-update_concord_group() {
-	local cur_ver cur_rev cur_core cur_sha new_rev new_core state_ok=0 rolled
-	log "开始更新 concord 核心（${CONCORD_REPO} patched 发布）"
-	log "获取上游 release 信息..."
-	fetch_concord_release || die "无法获取 concord release 信息（GitHub API 或加速服务器不可达/限流）"
-	parse_concord_release "$CONCORD_RELEASE_JSON" || die "无法解析 concord 最新 release，或缺少 ${CONCORD_ARCH} 的 patched APK 资产"
-	log "最新 release：${rel_concord_tag}（版本 ${rel_concord_product}，发布号 ${rel_concord_build}）"
 
-	[ -n "$(installed_concord_pkg)" ] || die "本机未安装 ${NIKKI_PACKAGE}，拒绝更新 concord 核心"
-	[ -d "$CONCORD_CORE_DIR" ] || die "找不到 ${CONCORD_CORE_DIR}（${NIKKI_PACKAGE} 未安装？）"
-	[ -x "$CONCORD_SERVICE_SCRIPT" ] || die "找不到服务脚本 $CONCORD_SERVICE_SCRIPT"
-	[ -f "$CONCORD_REVISION_FILE" ] || die "缺少 $CONCORD_REVISION_FILE，无法保证 core.sh 校验通过"
-	[ -f "$CONCORD_VERSION_FILE" ] || die "缺少 $CONCORD_VERSION_FILE"
-	{ [ -f "$CONCORD_GZ" ] || [ -f "$CONCORD_BIN" ]; } || die "找不到现有关键核心文件（concord.gz/concord）"
 
-	cur_ver="$(installed_concord_release)"
-	cur_rev="$(head -n 1 "$CONCORD_REVISION_FILE" 2>/dev/null | tr -d ' \t\r\n')"
-	cur_core="$(read_concord_core_version)"
-	cur_sha="$(current_concord_sha)"
-	[ -n "$cur_rev" ] || die "现有 $CONCORD_REVISION_FILE 为空，拒绝更新 concord 核心"
-	[ -n "$cur_core" ] || die "现有 $CONCORD_VERSION_FILE 为空，拒绝更新 concord 核心"
-	concord_state_valid && state_ok=1
-	if [ "$state_ok" = 1 ] && [ "$cur_ver" = "$rel_concord_pkgver" ] && [ -n "$cur_sha" ] && [ "$cur_sha" = "$cur_rev" ]; then
-		log "concord 核心已是最新（${rel_concord_pkgver}），无需更新"
-		return 0
-	fi
-	if [ "$state_ok" = 1 ]; then
-		log "当前：concord ${cur_ver:-未知} → ${rel_concord_pkgver}"
-	else
-		log "当前：尚未记录可验证的 concord 发布状态（固件包 ${cur_ver:-未知}）→ ${rel_concord_pkgver}，重新校验安装"
-	fi
 
-	check_free_space
-
-	log "下载 concord patched release APK：$asset_concord_name"
-	download_concord_apk "$WORK_DIR/concord.apk" "$asset_concord_digest" || die "下载 concord release APK 失败"
-	verify_digest "$WORK_DIR/concord.apk" "$asset_concord_digest" || die "concord release APK sha256 校验失败"
-	stage_concord_apk "$WORK_DIR/concord.apk" "$WORK_DIR/stage-concord" || die "concord release APK 校验失败"
-	new_rev="$(head -n 1 "$WORK_DIR/stage-concord/root/usr/libexec/nikkic/core-revision" 2>/dev/null | tr -d ' \t\r\n')"
-	new_core="$(head -n 1 "$WORK_DIR/stage-concord/root/usr/libexec/nikkic/core-version" 2>/dev/null | tr -d ' \t\r\n')"
-
-	backup_current concord || die "备份 concord 状态失败"
-	rm -f "$CONCORD_BIN" || concord_rollback_or_die "移除旧的明文 concord 失败"
-	mv -f "$WORK_DIR/stage-concord/root/usr/libexec/nikkic/concord.gz" "$CONCORD_GZ" ||
-		concord_rollback_or_die "替换 concord.gz 失败"
-	chmod 0644 "$CONCORD_GZ" 2>/dev/null
-	write_value_file "$CONCORD_REVISION_FILE" "$new_rev" || concord_rollback_or_die "写入 core-revision 失败"
-	write_value_file "$CONCORD_VERSION_FILE" "$new_core" || concord_rollback_or_die "写入 core-version 失败"
-	write_concord_state "$rel_concord_pkgver" "$new_rev" "$new_core" ||
-		concord_rollback_or_die "写入 concord 发布状态失败"
-	log "concord 已替换：${cur_ver:-未知} → ${rel_concord_pkgver}（核心版本 ${new_core}）"
-
-	if [ -x "$CONCORD_SERVICE_SCRIPT" ] && "$CONCORD_SERVICE_SCRIPT" running >/dev/null 2>&1; then
-		if ! restart_and_verify concord concord; then
-			log "新 concord 启动自检失败，回滚本次替换的核心..."
-			rolled=0
-			if restore_core concord; then
-				rolled=1
-			else
-				log "回滚 concord 失败"
-			fi
-			"$CONCORD_SERVICE_SCRIPT" restart >/dev/null 2>&1 || true
-			sleep 2
-			if [ "$rolled" = 1 ] && "$CONCORD_SERVICE_SCRIPT" running >/dev/null 2>&1 && pidof concord >/dev/null 2>&1; then
-				log "已回滚到旧 concord，服务恢复运行"
-				die "新 concord 启动失败，已自动回滚"
-			else
-				die "新 concord 启动失败且回滚后服务仍未恢复，请检查 /var/log/nikkic/core.log"
-			fi
-		fi
-	else
-		log "nikkic 当前未运行，跳过重启与启动自检"
-	fi
-	log "更新完成：concord ${cur_ver:-未知} → ${rel_concord_pkgver}"
-	return 0
-}
 
 update_worker() {
 	local target="$1"
@@ -1422,19 +884,16 @@ update_worker() {
 		honk | dae | both)
 			update_daeuniverse_group "$target"
 			;;
-		concord | clash)
-			update_concord_group
-			;;
 		all)
 			update_daeuniverse_group both
-			update_concord_group
 			;;
 		*)
-			die "无效目标：${target}（应为 honk / dae / concord / both / all）"
+			die "无效目标：${target}（应为 honk / dae / both / all）"
 			;;
 	esac
 	return 0
 }
+
 
 rollback_daeuniverse_group() {
 	local target="$1" soft="${2:-0}" cores c bin cur new active changed need_restart old
@@ -1487,48 +946,24 @@ rollback_daeuniverse_group() {
 	return 0
 }
 
-rollback_concord_group() {
-	local soft="${1:-0}" cur new
-	log "开始回滚核心：concord"
-	if [ ! -f "$BACKUP_DIR/concord.meta" ]; then
-		if [ "$soft" = 1 ]; then
-			log "没有可回滚的 concord 备份"
-			return 0
-		fi
-		die "没有可回滚的 concord 备份"
-	fi
-	cur="$(read_concord_version)"
-	restore_core concord || die "恢复 concord 备份失败"
-	new="$(read_concord_version)"
-	log "concord 已回滚：${cur:-未知} → ${new:-未知}"
-	if [ -x "$CONCORD_SERVICE_SCRIPT" ] && "$CONCORD_SERVICE_SCRIPT" running >/dev/null 2>&1; then
-		restart_and_verify concord concord || die "回滚后 nikkic 服务未能恢复，请检查 /var/log/nikkic/core.log"
-	else
-		log "nikkic 当前未运行，跳过重启与启动自检"
-	fi
-	log "回滚完成：concord"
-	return 0
-}
+
 
 rollback_worker() {
 	local target="$1"
 	case "$target" in
 		honk | dae | both)
-			rollback_daeuniverse_group "$target"
-			;;
-		concord | clash)
-			rollback_concord_group 0
+			rollback_daeuniverse_group "$target" 0
 			;;
 		all)
 			rollback_daeuniverse_group both 1
-			rollback_concord_group 1
 			;;
 		*)
-			die "无效目标：${target}（应为 honk / dae / concord / both / all）"
+			die "无效目标：${target}（应为 honk / dae / both / all）"
 			;;
 	esac
 	return 0
 }
+
 
 cleanup_worker() {
 	local rc=$?
@@ -1626,9 +1061,9 @@ check)
 		;;
 	update | rollback)
 		case "${2:-both}" in
-			honk | dae | concord | clash | both | all) ;;
+			honk | dae | both | all) ;;
 			*)
-				echo "无效目标：${2:-}（应为 honk / dae / concord / both / all）" >&2
+				echo "无效目标：${2:-}（应为 honk / dae / both / all）" >&2
 				exit 2
 				;;
 		esac
@@ -1643,7 +1078,7 @@ check)
 				;;
 		esac
 		case "${3:-}" in
-			honk | dae | concord | clash | both | all) ;;
+			honk | dae | both | all) ;;
 			*)
 				printf '{"started":false,"error":"无效目标"}\n'
 				exit 0
@@ -1655,7 +1090,7 @@ check)
 		cmd_bg_worker "${2:-}" "${3:-}"
 		;;
 	*)
-		echo "用法：$0 status|check|set-accelerator <url>|update [honk|dae|concord|both|all]|rollback [honk|dae|concord|both|all]" >&2
+		echo "用法：$0 status|check|set-accelerator <url>|update [honk|dae|both|all]|rollback [honk|dae|both|all]" >&2
 		exit 2
 		;;
 esac
