@@ -9,7 +9,7 @@ export GIT_TERMINAL_PROMPT=0
 WORKSPACE="${GITHUB_WORKSPACE:-$(dirname "$(dirname "$(realpath "$0")")")}"
 LOCK_FILE="$WORKSPACE/packages.lock"
 
-REQUIRED_PKGS="argon luci-app-daeuniverse"
+REQUIRED_PKGS="argon luci-app-daeuniverse nikki-rs"
 
 CLONE_FAILED=0
 CLONE_WARNED=0
@@ -103,7 +103,6 @@ UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
 UPDATE_PACKAGE "openclash" "vernesong/OpenClash" "dev" "pkg"
 UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "main" "pkg"
 UPDATE_PACKAGE "passwall2" "Openwrt-Passwall/openwrt-passwall2" "main" "pkg"
-UPDATE_PACKAGE "openwrt-psnat" "JohnsonRan/openwrt-psnat" "main"
 
 #UPDATE_PACKAGE "athena-led" "unraveloop/JDC-AX6600-Athena-LED-Controller" "main"
 UPDATE_PACKAGE "ddns-go" "sirpdboy/luci-app-ddns-go" "main"
@@ -122,6 +121,7 @@ UPDATE_PACKAGE "timecontrol" "sirpdboy/luci-app-timecontrol" "main"
 UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac sing-box luci-app-homeproxy luci-app-timewol luci-app-wolplus luci-app-wolultra"
 #UPDATE_PACKAGE "vnt" "lmq8267/luci-app-vnt" "main"
 UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
+UPDATE_PACKAGE "nikki-rs" "CHKayanami/OpenWrt-nikki-rs" "main"
 
 DAEU_INIT=./luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse
 bash "$WORKSPACE/Scripts/Cores.sh" patch-init "$DAEU_INIT" || exit 1
@@ -133,9 +133,6 @@ rm -rf ../feeds/packages/net/v2ray-geodata ./feeds/packages/net/v2ray-geodata \
 # feeds 的 dae 与 kdae 同名，谁生效看扫描顺序
 rm -rf ../feeds/packages/net/dae ./feeds/packages/net/dae ./feeds/packages/dae
 cp -r "$WORKSPACE/package/v2ray-geodata" ./
-rm -rf ./luci-app-nikki-concord
-cp -r "$WORKSPACE/package/luci-app-nikki-concord" ./ ||
-	{ echo "::error::本地插件 luci-app-nikki-concord 复制失败"; exit 1; }
 rm -rf ./luci-app-dae-core-updater
 cp -r "$WORKSPACE/package/luci-app-dae-core-updater" ./ ||
 	{ echo "::error::本地插件 luci-app-dae-core-updater 复制失败"; exit 1; }

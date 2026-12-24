@@ -1,13 +1,23 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# 只替换 honk-core / dae 二进制；luci-app-daeuniverse、脚本与 init 留在固件里。
-# concord 由 luci-app-nikki-concord 自带更新功能管理，不在本插件内更新。
+# 只替换 honk-core / dae / clash-rs 二进制，并通过官方 feed 更新 nikki-rs 插件包；
+# luci-app-daeuniverse / nikki-rs 的 init 脚本与前端留在固件里。
 
 API_URL="${DAEUP_API_URL:-https://api.github.com/repos/QiuSimons/luci-app-daeuniverse/releases/latest}"
+CLASH_API_URL="${DAEUP_CLASH_API_URL:-https://api.github.com/repos/CHKayanami/clash-rs/releases/latest}"
+NIKKI_FEED_URL="${DAEUP_NIKKI_FEED_URL:-https://nikki-rs.pages.dev}"
 BIN_DIR="${DAEUP_BIN_DIR:-/usr/bin}"
+CLASH_BIN="${DAEUP_CLASH_BIN:-$BIN_DIR/clash-rs}"
 STATE_DIR="${DAEUP_STATE_DIR:-/usr/lib/dae-core-updater}"
 BACKUP_DIR="$STATE_DIR/backup"
 RUN_DIR="${DAEUP_RUN_DIR:-/tmp/dae-core-updater}"
+CLASH_JSON="$RUN_DIR/clash-release.json"
+NIKKI_INDEX_JSON="$RUN_DIR/nikki-feed-index.json"
+NIKKI_FEED_KEY="$RUN_DIR/nikki-feed-public-key.pem"
+OS_RELEASE="${DAEUP_OS_RELEASE:-/etc/openwrt_release}"
+NIKKI_INIT="${DAEUP_NIKKI_INIT:-/etc/init.d/nikki-rs}"
+NIKKI_ARCH_OVERRIDE="${DAEUP_NIKKI_ARCH:-}"
+NIKKI_BRANCH_OVERRIDE="${DAEUP_NIKKI_BRANCH:-}"
 INIT_SCRIPT="${DAEUP_INIT_SCRIPT:-/etc/init.d/daeuniverse}"
 SERVICE_SCRIPT="${DAEUP_SERVICE_SCRIPT:-/etc/init.d/daeuniverse}"
 JOB_STATE="$RUN_DIR/job.state"
@@ -186,7 +196,97 @@ installed_luci() {
 		awk '$1 ~ /^luci-app-daeuniverse-[0-9]/ { sub(/^luci-app-daeuniverse-/, "", $1); print $1; exit }'
 }
 
+installed_pkg_version() {
+	apk list --installed 2>/dev/null |
+		awk -v pkg="$1" '
+			index($1, pkg "-") == 1 {
+				v = substr($1, length(pkg) + 2)
+				if (v ~ /^[0-9]/) { print v; exit }
+			}'
+}
 
+installed_i18n_nikki() {
+	apk list --installed 2>/dev/null | awk '
+		$1 ~ /^luci-i18n-nikki-rs-/ {
+			if (match($1, /-[0-9][0-9A-Za-z._~-]*$/))
+				print substr($1, 1, RSTART - 1)
+		}' | sort -u
+}
+
+clash_info() {
+	[ -x "$CLASH_BIN" ] || return 0
+	"$CLASH_BIN" -v 2>&1 | head -n 1
+}
+
+clash_version() {
+	clash_info | awk '{ print $2 }' | sed 's/^v//'
+}
+
+clash_variant() {
+	local info
+	info="$(clash_info)"
+	[ -n "$info" ] || return 0
+	if printf '%s' "$info" | grep -qi 'standard'; then
+		printf 'standard\n'
+	else
+		printf 'minimal\n'
+	fi
+}
+
+clash_target() {
+	local info t
+	info="$(clash_info)"
+	t="$(printf '%s' "$info" | sed -n 's/.*(\([^()]*-unknown-linux-[^()]*\)).*/\1/p' | head -n 1)"
+	if [ -n "$t" ]; then
+		printf '%s\n' "$t"
+		return 0
+	fi
+	case "$(uname -m 2>/dev/null)" in
+		aarch64 | arm64) printf 'aarch64-unknown-linux-musl\n' ;;
+		x86_64 | amd64) printf 'x86_64-unknown-linux-musl\n' ;;
+		armv7* | armv8l | armhf | arm) printf 'armv7-unknown-linux-musleabihf\n' ;;
+		riscv64) printf 'riscv64gc-unknown-linux-musl\n' ;;
+		i686 | i386) printf 'i686-unknown-linux-musl\n' ;;
+		*) return 1 ;;
+	esac
+}
+
+read_os_release_field() {
+	[ -f "$OS_RELEASE" ] || return 1
+	sed -n "s/^$1=//p" "$OS_RELEASE" 2>/dev/null | tr -d "'\"\r" | head -n 1
+}
+
+nikki_arch() {
+	local arch
+	if [ -n "$NIKKI_ARCH_OVERRIDE" ]; then
+		printf '%s\n' "$NIKKI_ARCH_OVERRIDE"
+		return 0
+	fi
+	arch="$(read_os_release_field DISTRIB_ARCH)" || return 1
+	[ -n "$arch" ] || return 1
+	printf '%s\n' "$arch"
+}
+
+nikki_branch() {
+	local rel
+	if [ -n "$NIKKI_BRANCH_OVERRIDE" ]; then
+		printf '%s\n' "$NIKKI_BRANCH_OVERRIDE"
+		return 0
+	fi
+	rel="$(read_os_release_field DISTRIB_RELEASE)" || return 1
+	case "$rel" in
+		*24.10*) printf 'openwrt-24.10\n' ;;
+		*25.12*) printf 'openwrt-25.12\n' ;;
+		SNAPSHOT*) printf 'SNAPSHOT\n' ;;
+		*) return 1 ;;
+	esac
+}
+
+read_index_version() {
+	local index="$1" pkg="$2"
+	printf '%s' "$pkg" | grep -Eq '^[A-Za-z0-9_.-]+$' || return 1
+	jsonfilter -i "$index" -e '@["packages"]["'"$pkg"'"]' 2>/dev/null
+}
 
 bin_version() {
 	local bin="$2"
@@ -346,7 +446,7 @@ job_json() {
 
 status_cmd() {
 	ensure_run_dir
-	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","accelerator":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"}},"job":%s}\n' \
+	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","accelerator":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"}},"nikki":{"clash_version":"%s","clash_type":"%s","clash_backup":"%s","plugin_version":"%s","nikki_version":"%s","clash_package":"%s"},"job":%s}\n' \
 		"$(active_core)" \
 		"$(json_escape "$(installed_luci)")" \
 		"$(json_escape "$(display_accelerator)")" \
@@ -354,6 +454,12 @@ status_cmd() {
 		"$(json_escape "$(backup_commit honk-core)")" \
 		"$(json_escape "$(read_dae_commit)")" \
 		"$(json_escape "$(backup_commit dae)")" \
+		"$(json_escape "$(clash_version)")" \
+		"$(json_escape "$(clash_variant)")" \
+		"$(json_escape "$(backup_commit clash-rs)")" \
+		"$(json_escape "$(installed_pkg_version luci-app-nikki-rs)")" \
+		"$(json_escape "$(installed_pkg_version nikki-rs)")" \
+		"$(json_escape "$(installed_pkg_version clash-rs)")" \
 		"$(job_json)"
 }
 
@@ -548,14 +654,15 @@ check_daeuniverse_json() {
 
 
 check_cmd() {
-	local dae_json
+	local dae_json nikki_json
 	ensure_run_dir
 	if ! current_accelerator >/dev/null 2>&1; then
 		printf '{"ok":false,"error":"加速服务器地址无效：请填写 http(s):// 开头的前缀，或留空直连 GitHub"}\n'
 		return 0
 	fi
 	dae_json="$(check_daeuniverse_json)"
-	printf '{"ok":true,"daeuniverse":%s}\n' "$dae_json"
+	nikki_json="$(check_nikki_json)"
+	printf '{"ok":true,"daeuniverse":%s,"nikki":%s}\n' "$dae_json" "$nikki_json"
 }
 
 
@@ -766,6 +873,423 @@ check_free_space() {
 	esac
 }
 
+fetch_clash_release() {
+	fetch_json "$CLASH_API_URL" "$CLASH_JSON"
+}
+
+nikki_feed_base() {
+	local branch="$1" arch="$2" base="${NIKKI_FEED_URL%/}"
+	printf '%s' "$branch" | grep -Eq '^[0-9A-Za-z_.-]+$' || return 1
+	printf '%s' "$arch" | grep -Eq '^[0-9A-Za-z_.-]+$' || return 1
+	printf '%s' "$base" | grep -Eq '^https?://[^[:space:]]+$' || return 1
+	printf '%s/%s/%s/nikki_rs\n' "$base" "$branch" "$arch"
+}
+
+fetch_nikki_feed_index() {
+	local arch="$1" branch="$2" base
+	base="$(nikki_feed_base "$branch" "$arch")" || return 1
+	fetch_json "$base/index.json" "$NIKKI_INDEX_JSON"
+}
+
+fetch_nikki_feed_key() {
+	local base tmp
+	base="${NIKKI_FEED_URL%/}"
+	printf '%s' "$base" | grep -Eq '^https?://[^[:space:]]+$' || return 1
+	tmp="$NIKKI_FEED_KEY.tmp.$$"
+	if ! curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 4 --max-time 15 \
+		-H 'User-Agent: luci-app-dae-core-updater' \
+		-o "$tmp" "$base/public-key.pem" 2>/dev/null; then
+		rm -f "$tmp"
+		return 1
+	fi
+	grep -q '^-----BEGIN PUBLIC KEY-----' "$tmp" 2>/dev/null || {
+		rm -f "$tmp"
+		return 1
+	}
+	mv -f "$tmp" "$NIKKI_FEED_KEY" || {
+		rm -f "$tmp"
+		return 1
+	}
+	return 0
+}
+
+is_pkg_version() {
+	printf '%s' "$1" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._~+-]*$'
+}
+
+parse_clash_release() {
+	local json="$1" variant="$2" target="$3" i an au ad asz ad_hash
+	[ -f "$json" ] || return 1
+	rel_clash_tag="$(jsonfilter -i "$json" -e '@.tag_name' 2>/dev/null)"
+	rel_clash_published="$(jsonfilter -i "$json" -e '@.published_at' 2>/dev/null)"
+	rel_clash_version="${rel_clash_tag#v}"
+	printf '%s' "$rel_clash_tag" | grep -Eq '^v?[0-9][0-9A-Za-z._-]*$' || return 1
+	printf '%s' "$variant" | grep -Eq '^(minimal|standard)$' || return 1
+	printf '%s' "$target" | grep -Eq '^[0-9A-Za-z_]+-unknown-linux-[0-9A-Za-z_]+$' || return 1
+	asset_clash_name="clash-rs-${variant}-${target}.tar.gz"
+	asset_clash_url=""
+	asset_clash_digest=""
+	asset_clash_size=0
+	i=0
+	while :; do
+		an="$(jsonfilter -i "$json" -e "@.assets[$i].name" 2>/dev/null)" || break
+		[ -n "$an" ] || break
+		if [ "$an" = "$asset_clash_name" ]; then
+			au="$(jsonfilter -i "$json" -e "@.assets[$i].browser_download_url" 2>/dev/null)"
+			ad="$(jsonfilter -i "$json" -e "@.assets[$i].digest" 2>/dev/null)"
+			asz="$(jsonfilter -i "$json" -e "@.assets[$i].size" 2>/dev/null)"
+			ad_hash="${ad#sha256:}"
+			asset_clash_url="$au"
+			asset_clash_digest="$ad_hash"
+			asset_clash_size="${asz:-0}"
+			break
+		fi
+		i=$((i + 1))
+	done
+	[ -n "$asset_clash_url" ] || return 1
+	printf '%s' "$asset_clash_digest" | grep -Eq '^[0-9a-f]{64}$' || return 1
+	case "$asset_clash_size" in
+		'' | *[!0-9]*) asset_clash_size=0 ;;
+	esac
+	return 0
+}
+
+check_nikki_core_json() {
+	local installed variant target latest update=false
+	installed="$(clash_version)"
+	if [ -z "$installed" ]; then
+		printf '{"ok":false,"error":"本机未找到可用的 clash-rs（或无法读取版本）"}'
+		return 0
+	fi
+	variant="$(clash_variant)"
+	[ -n "$variant" ] || variant=minimal
+	if ! target="$(clash_target)"; then
+		printf '{"ok":false,"installed":"%s","type":"%s","error":"无法识别 clash-rs 的目标架构"}' \
+			"$(json_escape "$installed")" "$(json_escape "$variant")"
+		return 0
+	fi
+	if ! fetch_clash_release; then
+		printf '{"ok":false,"installed":"%s","type":"%s","target":"%s","error":"无法获取 clash-rs 上游 release 信息（GitHub API 或加速服务器不可达/限流）"}' \
+			"$(json_escape "$installed")" "$(json_escape "$variant")" "$(json_escape "$target")"
+		return 0
+	fi
+	if ! parse_clash_release "$CLASH_JSON" "$variant" "$target"; then
+		printf '{"ok":false,"installed":"%s","type":"%s","target":"%s","error":"无法解析 clash-rs 最新 release，或其中没有 %s/%s 资产"}' \
+			"$(json_escape "$installed")" "$(json_escape "$variant")" "$(json_escape "$target")" \
+			"$(json_escape "$variant")" "$(json_escape "$target")"
+		return 0
+	fi
+	latest="$rel_clash_version"
+	[ "$(ver_cmp "$latest" "$installed")" = "1" ] && update=true
+	printf '{"ok":true,"installed":"%s","type":"%s","target":"%s","latest":"%s","update":%s,"release_url":"https://github.com/CHKayanami/clash-rs/releases/tag/%s","published_at":"%s","asset":"%s","size":%s}' \
+		"$(json_escape "$installed")" \
+		"$(json_escape "$variant")" \
+		"$(json_escape "$target")" \
+		"$(json_escape "$latest")" \
+		"$update" \
+		"$(json_escape "$rel_clash_tag")" \
+		"$(json_escape "$rel_clash_published")" \
+		"$(json_escape "$asset_clash_name")" \
+		"$asset_clash_size"
+}
+
+check_nikki_plugin_json() {
+	local arch branch base feed index_url cur_luci cur_nikki latest_luci latest_nikki
+	local luci_update=false nikki_update=false i18n_update=false update=false
+	local pkg cur pver upd i18n_json="" sep=""
+	if ! arch="$(nikki_arch)"; then
+		printf '{"ok":false,"error":"无法读取本机 OpenWrt 包架构（%s 的 DISTRIB_ARCH）"}' "$(json_escape "$OS_RELEASE")"
+		return 0
+	fi
+	if ! branch="$(nikki_branch)"; then
+		printf '{"ok":false,"error":"无法识别本机 OpenWrt 分支（仅支持 24.10 / 25.12 / SNAPSHOT）"}'
+		return 0
+	fi
+	if ! base="$(nikki_feed_base "$branch" "$arch")"; then
+		printf '{"ok":false,"arch":"%s","branch":"%s","error":"nikki-rs 插件官方 feed 地址无效：%s"}' \
+			"$(json_escape "$arch")" "$(json_escape "$branch")" "$(json_escape "$NIKKI_FEED_URL")"
+		return 0
+	fi
+	feed="$base/packages.adb"
+	index_url="$base/index.json"
+	cur_luci="$(installed_pkg_version luci-app-nikki-rs)"
+	cur_nikki="$(installed_pkg_version nikki-rs)"
+	if [ -z "$cur_luci" ] || [ -z "$cur_nikki" ]; then
+		printf '{"ok":false,"source":"%s","feed":"%s","index_url":"%s","arch":"%s","branch":"%s","installed":{"luci":"%s","nikki":"%s"},"error":"本机未安装 luci-app-nikki-rs 或 nikki-rs，无法检查插件更新"}' \
+			"$(json_escape "$NIKKI_FEED_URL")" "$(json_escape "$feed")" "$(json_escape "$index_url")" \
+			"$(json_escape "$arch")" "$(json_escape "$branch")" \
+			"$(json_escape "$cur_luci")" "$(json_escape "$cur_nikki")"
+		return 0
+	fi
+	if ! fetch_nikki_feed_index "$arch" "$branch"; then
+		printf '{"ok":false,"source":"%s","feed":"%s","index_url":"%s","arch":"%s","branch":"%s","installed":{"luci":"%s","nikki":"%s"},"error":"无法获取 nikki-rs 插件官方 feed 索引（%s 不可达或超时）"}' \
+			"$(json_escape "$NIKKI_FEED_URL")" "$(json_escape "$feed")" "$(json_escape "$index_url")" \
+			"$(json_escape "$arch")" "$(json_escape "$branch")" \
+			"$(json_escape "$cur_luci")" "$(json_escape "$cur_nikki")" \
+			"$(json_escape "$index_url")"
+		return 0
+	fi
+	latest_luci="$(read_index_version "$NIKKI_INDEX_JSON" luci-app-nikki-rs)"
+	latest_nikki="$(read_index_version "$NIKKI_INDEX_JSON" nikki-rs)"
+	if ! is_pkg_version "$latest_luci" || ! is_pkg_version "$latest_nikki"; then
+		printf '{"ok":false,"source":"%s","feed":"%s","index_url":"%s","arch":"%s","branch":"%s","installed":{"luci":"%s","nikki":"%s"},"error":"nikki-rs 插件官方 feed 索引缺少或版本无效：luci-app-nikki-rs=%s，nikki-rs=%s"}' \
+			"$(json_escape "$NIKKI_FEED_URL")" "$(json_escape "$feed")" "$(json_escape "$index_url")" \
+			"$(json_escape "$arch")" "$(json_escape "$branch")" \
+			"$(json_escape "$cur_luci")" "$(json_escape "$cur_nikki")" \
+			"$(json_escape "${latest_luci:-空}")" "$(json_escape "${latest_nikki:-空}")"
+		return 0
+	fi
+	if [ "$(ver_cmp "$latest_luci" "$cur_luci")" = "1" ]; then
+		luci_update=true
+		update=true
+	fi
+	if [ "$(ver_cmp "$latest_nikki" "$cur_nikki")" = "1" ]; then
+		nikki_update=true
+		update=true
+	fi
+	for pkg in $(installed_i18n_nikki); do
+		cur="$(installed_pkg_version "$pkg")"
+		pver="$(read_index_version "$NIKKI_INDEX_JSON" "$pkg")"
+		if [ -n "$pver" ] && ! is_pkg_version "$pver"; then
+			printf '{"ok":false,"source":"%s","feed":"%s","index_url":"%s","arch":"%s","branch":"%s","installed":{"luci":"%s","nikki":"%s"},"error":"nikki-rs 插件官方 feed 索引中 %s 版本无效：%s"}' \
+				"$(json_escape "$NIKKI_FEED_URL")" "$(json_escape "$feed")" "$(json_escape "$index_url")" \
+				"$(json_escape "$arch")" "$(json_escape "$branch")" \
+				"$(json_escape "$cur_luci")" "$(json_escape "$cur_nikki")" \
+				"$(json_escape "$pkg")" "$(json_escape "$pver")"
+			return 0
+		fi
+		upd=false
+		if [ -n "$cur" ] && [ -n "$pver" ] && [ "$(ver_cmp "$pver" "$cur")" = "1" ]; then
+			upd=true
+			i18n_update=true
+			update=true
+		fi
+		i18n_json="${i18n_json}${sep}$(printf '{"name":"%s","installed":"%s","latest":"%s","update":%s}' \
+			"$(json_escape "$pkg")" "$(json_escape "$cur")" "$(json_escape "$pver")" "$upd")"
+		sep=","
+	done
+	printf '{"ok":true,"source":"%s","feed":"%s","index_url":"%s","arch":"%s","branch":"%s","installed":{"luci":"%s","nikki":"%s"},"latest":{"luci":"%s","nikki":"%s"},"updates":{"luci":%s,"nikki":%s,"i18n":%s},"i18n":[%s],"update":%s}' \
+		"$(json_escape "$NIKKI_FEED_URL")" \
+		"$(json_escape "$feed")" \
+		"$(json_escape "$index_url")" \
+		"$(json_escape "$arch")" \
+		"$(json_escape "$branch")" \
+		"$(json_escape "$cur_luci")" \
+		"$(json_escape "$cur_nikki")" \
+		"$(json_escape "$latest_luci")" \
+		"$(json_escape "$latest_nikki")" \
+		"$luci_update" "$nikki_update" "$i18n_update" \
+		"$i18n_json" \
+		"$update"
+}
+
+check_nikki_json() {
+	printf '{"core":%s,"plugin":%s}' "$(check_nikki_core_json)" "$(check_nikki_plugin_json)"
+}
+
+clash_backup_current() {
+	local src="$CLASH_BIN" cur
+	[ -f "$src" ] || {
+		log "找不到现有 $src"
+		return 1
+	}
+	mkdir -p "$BACKUP_DIR" || return 1
+	cp -p "$src" "$BACKUP_DIR/clash-rs.new.$$" || {
+		log "备份 clash-rs 失败"
+		rm -f "$BACKUP_DIR/clash-rs.new.$$"
+		return 1
+	}
+	mv -f "$BACKUP_DIR/clash-rs.new.$$" "$BACKUP_DIR/clash-rs" || return 1
+	cur="$(clash_version)"
+	{
+		printf 'commit=%s\n' "$cur"
+		printf 'saved_at=%s\n' "$(now)"
+	} > "$BACKUP_DIR/clash-rs.meta.new.$$" &&
+		mv -f "$BACKUP_DIR/clash-rs.meta.new.$$" "$BACKUP_DIR/clash-rs.meta" || return 1
+	return 0
+}
+
+clash_restore_backup() {
+	[ -f "$BACKUP_DIR/clash-rs" ] || return 1
+	mv -f "$BACKUP_DIR/clash-rs" "$CLASH_BIN" || return 1
+	chmod 0755 "$CLASH_BIN" 2>/dev/null
+	rm -f "$BACKUP_DIR/clash-rs.meta"
+	return 0
+}
+
+restart_nikki_and_verify() {
+	[ -x "$NIKKI_INIT" ] || {
+		log "找不到服务脚本 $NIKKI_INIT"
+		return 1
+	}
+	log "重启 nikki-rs 服务..."
+	if ! "$NIKKI_INIT" restart >/dev/null 2>&1; then
+		log "nikki-rs restart 返回失败"
+		return 1
+	fi
+	wait_service_ready "clash-rs" "$NIKKI_INIT" "nikki-rs" || return 1
+	log "nikki-rs 已使用新版本运行（clash-rs）"
+	return 0
+}
+
+update_nikki_core() {
+	local installed variant target latest new_bin new_info new_ver new_type stage archive
+	log "开始更新 nikki-rs 核心（clash-rs）"
+	installed="$(clash_version)"
+	[ -n "$installed" ] || die "未找到可用的 clash-rs，无法更新"
+	variant="$(clash_variant)"
+	[ -n "$variant" ] || variant=minimal
+	target="$(clash_target)" || die "无法识别 clash-rs 目标架构"
+	log "获取 CHKayanami/clash-rs 最新 release 信息..."
+	fetch_clash_release || die "无法获取 clash-rs 上游 release 信息（GitHub API 或加速服务器不可达/限流）"
+	parse_clash_release "$CLASH_JSON" "$variant" "$target" || die "无法解析 clash-rs 最新 release，或缺少 ${variant}/${target} 资产"
+	latest="$rel_clash_version"
+	if [ "$(ver_cmp "$latest" "$installed")" != "1" ]; then
+		log "clash-rs 已是最新：$installed（上游 ${latest}）"
+		return 0
+	fi
+	log "clash-rs：${installed} → ${latest}（${variant} / ${target}）"
+	check_free_space
+	archive="$WORK_DIR/clash-rs.tar.gz"
+	stage="$WORK_DIR/clash-stage"
+	log "下载 clash-rs：$asset_clash_name"
+	download_file "$asset_clash_url" "$archive" || die "下载 clash-rs 压缩包失败"
+	verify_digest "$archive" "$asset_clash_digest" || die "clash-rs 压缩包 sha256 校验失败"
+	rm -rf "$stage"
+	mkdir -p "$stage" || die "无法创建解压目录"
+	tar -xzf "$archive" -C "$stage" || die "解压 clash-rs 压缩包失败"
+	new_bin="$(find "$stage" -type f -name clash-rs 2>/dev/null | head -n 1)"
+	[ -n "$new_bin" ] || die "clash-rs 压缩包中未找到 clash-rs 二进制"
+	chmod 0755 "$new_bin" 2>/dev/null
+	new_info="$("$new_bin" -v 2>&1 | head -n 1)"
+	new_ver="$(printf '%s\n' "$new_info" | awk '{ print $2 }' | sed 's/^v//')"
+	[ "$new_ver" = "$latest" ] || die "clash-rs 版本校验失败：${new_ver:-空}，预期 $latest"
+	if printf '%s' "$new_info" | grep -qi 'standard'; then
+		new_type=standard
+	else
+		new_type=minimal
+	fi
+	[ "$new_type" = "$variant" ] || die "clash-rs 类型校验失败：$new_type，预期 $variant"
+	log "clash-rs 预编译二进制校验通过：$new_ver（$new_type）"
+	clash_backup_current || die "备份 clash-rs 失败"
+	mv -f "$new_bin" "$CLASH_BIN" || die "替换 clash-rs 失败"
+	chmod 0755 "$CLASH_BIN" 2>/dev/null
+	log "clash-rs 已替换：${installed} → ${new_ver}"
+	if [ -x "$NIKKI_INIT" ] && "$NIKKI_INIT" running >/dev/null 2>&1; then
+		if ! restart_nikki_and_verify; then
+			log "新核心启动自检失败，回滚本次替换的核心..."
+			if clash_restore_backup; then
+				"$NIKKI_INIT" restart >/dev/null 2>&1 || true
+				sleep 2
+				if "$NIKKI_INIT" running >/dev/null 2>&1 && pidof clash-rs >/dev/null 2>&1; then
+					log "已回滚到旧核心，服务恢复运行"
+					die "新 clash-rs 启动失败，已自动回滚"
+				else
+					die "新 clash-rs 启动失败且回滚后服务仍未恢复，请检查 nikki-rs 日志"
+				fi
+			else
+				die "新 clash-rs 启动失败且回滚失败，请检查 nikki-rs 日志"
+			fi
+		fi
+	else
+		log "nikki-rs 当前未运行，跳过重启与启动自检"
+	fi
+	log "更新完成：clash-rs ${installed} → ${new_ver}"
+	return 0
+}
+
+rollback_clash() {
+	local old new
+	[ -f "$BACKUP_DIR/clash-rs" ] || die "没有可回滚的 clash-rs 备份"
+	old="$(clash_version)"
+	clash_restore_backup || die "恢复 clash-rs 备份失败"
+	new="$(clash_version)"
+	log "clash-rs 已回滚：${old:-未知} → ${new:-未知}"
+	if [ -x "$NIKKI_INIT" ] && "$NIKKI_INIT" running >/dev/null 2>&1; then
+		restart_nikki_and_verify || die "回滚后 nikki-rs 服务未能恢复，请检查 nikki-rs 日志"
+	else
+		log "nikki-rs 当前未运行，跳过重启与启动自检"
+	fi
+	log "回滚完成：clash-rs"
+	return 0
+}
+
+update_nikki_plugin() {
+	local arch branch base feed index keys_dir pkg pver cur main_changed=0 i18n_changed=0
+	log "开始更新 nikki-rs 插件包（luci-app-nikki-rs / nikki-rs / 已装语言包）"
+	arch="$(nikki_arch)" || die "无法读取本机 OpenWrt 包架构（$OS_RELEASE 的 DISTRIB_ARCH）"
+	branch="$(nikki_branch)" || die "无法识别本机 OpenWrt 分支（仅支持 24.10 / 25.12 / SNAPSHOT）"
+	base="$(nikki_feed_base "$branch" "$arch")" || die "nikki-rs 插件官方 feed 地址无效：$NIKKI_FEED_URL"
+	feed="$base/packages.adb"
+	cur_luci="$(installed_pkg_version luci-app-nikki-rs)"
+	cur_nikki="$(installed_pkg_version nikki-rs)"
+	if [ -z "$cur_luci" ] || [ -z "$cur_nikki" ]; then
+		die "本机未安装 luci-app-nikki-rs / nikki-rs，无法更新插件"
+	fi
+	log "获取 nikki-rs 插件官方 feed 索引：$base/index.json"
+	fetch_nikki_feed_index "$arch" "$branch" || die "无法获取 nikki-rs 插件官方 feed 索引（$NIKKI_FEED_URL 不可达/超时）"
+	index="$NIKKI_INDEX_JSON"
+
+	set --
+	for pkg in luci-app-nikki-rs nikki-rs; do
+		pver="$(read_index_version "$index" "$pkg")"
+		is_pkg_version "$pver" || die "nikki-rs 插件官方 feed 索引中 $pkg 版本无效：${pver:-空}"
+		cur="$(installed_pkg_version "$pkg")"
+		if [ -z "$cur" ] || [ "$(ver_cmp "$pver" "$cur")" = "1" ]; then
+			set -- "$@" "$pkg"
+			main_changed=1
+		fi
+	done
+	for pkg in $(installed_i18n_nikki); do
+		pver="$(read_index_version "$index" "$pkg")"
+		if [ -z "$pver" ]; then
+			log "nikki-rs 官方 feed 未提供 $pkg，跳过该语言包"
+			continue
+		fi
+		is_pkg_version "$pver" || die "nikki-rs 插件官方 feed 索引中 $pkg 版本无效：$pver"
+		cur="$(installed_pkg_version "$pkg")"
+		if [ -n "$cur" ] && [ "$(ver_cmp "$pver" "$cur")" = "1" ]; then
+			set -- "$@" "$pkg"
+			i18n_changed=1
+		fi
+	done
+	if [ "$#" -eq 0 ]; then
+		log "nikki-rs 插件包已是最新：luci-app-nikki-rs $cur_luci / nikki-rs $cur_nikki"
+		return 0
+	fi
+	if [ "$main_changed" = 0 ] && [ "$i18n_changed" = 1 ]; then
+		log "仅更新语言包：$*"
+	fi
+	check_free_space
+	log "下载 nikki-rs 插件官方签名公钥..."
+	fetch_nikki_feed_key || die "无法下载 nikki-rs 插件官方签名公钥：${NIKKI_FEED_URL%/}/public-key.pem"
+	keys_dir="$WORK_DIR/nikki-keys"
+	rm -rf "$keys_dir"
+	mkdir -p "$keys_dir" || die "无法创建临时 apk key 目录"
+	cp "$NIKKI_FEED_KEY" "$keys_dir/nikki-rs.pem" || die "无法准备 apk 公钥"
+	: > "$WORK_DIR/apk.repositories" || die "无法创建临时 apk 仓库配置"
+	log "使用官方 feed 安装/升级插件包：$base/packages.adb（$*）"
+	if ! apk --keys-dir "$keys_dir" \
+		--repositories-file "$WORK_DIR/apk.repositories" \
+		-X "$feed" \
+		fix --upgrade "$@" > "$WORK_DIR/apk.log" 2>&1; then
+		log "apk 安装失败：$(tr '\n' ' ' < "$WORK_DIR/apk.log" | cut -c 1-600)"
+		die "安装 nikki-rs 插件包失败"
+	fi
+	for pkg in "$@"; do
+		pver="$(read_index_version "$index" "$pkg")"
+		cur="$(installed_pkg_version "$pkg")"
+		[ "$cur" = "$pver" ] || die "$pkg 安装后版本校验失败：本机 ${cur:-空}，预期 $pver"
+	done
+	if [ -x "$NIKKI_INIT" ] && "$NIKKI_INIT" running >/dev/null 2>&1; then
+		restart_nikki_and_verify || die "插件已更新，但 nikki-rs 服务重启失败，请检查 nikki-rs 日志"
+	else
+		log "nikki-rs 当前未运行，跳过重启与启动自检"
+	fi
+	log "更新完成：nikki-rs 插件包（$*）"
+	return 0
+}
+
 update_daeuniverse_group() {
 	local target="$1" lv cur_honk cur_dae want_honk=0 want_dae=0 active changed c bin
 	log "开始更新 daeuniverse 核心：$target"
@@ -887,8 +1411,18 @@ update_worker() {
 		all)
 			update_daeuniverse_group both
 			;;
+		clash)
+			update_nikki_core
+			;;
+		plugin)
+			update_nikki_plugin
+			;;
+		nikki)
+			update_nikki_core
+			update_nikki_plugin
+			;;
 		*)
-			die "无效目标：${target}（应为 honk / dae / both / all）"
+			die "无效目标：${target}（应为 honk / dae / both / all / clash / plugin / nikki）"
 			;;
 	esac
 	return 0
@@ -957,8 +1491,11 @@ rollback_worker() {
 		all)
 			rollback_daeuniverse_group both 1
 			;;
+		clash)
+			rollback_clash
+			;;
 		*)
-			die "无效目标：${target}（应为 honk / dae / both / all）"
+			die "无效目标：${target}（应为 honk / dae / both / all / clash）"
 			;;
 	esac
 	return 0
@@ -1060,14 +1597,17 @@ check)
 		set_accelerator_cmd "${2:-}"
 		;;
 	update | rollback)
-		case "${2:-both}" in
-			honk | dae | both | all) ;;
+		action="$1"
+		target="${2:-both}"
+		case "$action:$target" in
+			update:honk | update:dae | update:both | update:all | update:clash | update:plugin | update:nikki) ;;
+			rollback:honk | rollback:dae | rollback:both | rollback:all | rollback:clash) ;;
 			*)
-				echo "无效目标：${2:-}（应为 honk / dae / both / all）" >&2
+				echo "无效目标：${target:-}（update 支持 honk/dae/both/all/clash/plugin/nikki；rollback 支持 honk/dae/both/all/clash）" >&2
 				exit 2
 				;;
 		esac
-		cmd_foreground "$1" "${2:-both}"
+		cmd_foreground "$action" "$target"
 		;;
 	start)
 		case "${2:-}" in
@@ -1077,8 +1617,9 @@ check)
 				exit 0
 				;;
 		esac
-		case "${3:-}" in
-			honk | dae | both | all) ;;
+		case "${2:-}:${3:-}" in
+			update:honk | update:dae | update:both | update:all | update:clash | update:plugin | update:nikki) ;;
+			rollback:honk | rollback:dae | rollback:both | rollback:all | rollback:clash) ;;
 			*)
 				printf '{"started":false,"error":"无效目标"}\n'
 				exit 0
@@ -1090,7 +1631,7 @@ check)
 		cmd_bg_worker "${2:-}" "${3:-}"
 		;;
 	*)
-		echo "用法：$0 status|check|set-accelerator <url>|update [honk|dae|both|all]|rollback [honk|dae|both|all]" >&2
+		echo "用法：$0 status|check|set-accelerator <url>|update [honk|dae|both|all|clash|plugin|nikki]|rollback [honk|dae|both|all|clash]" >&2
 		exit 2
 		;;
 esac

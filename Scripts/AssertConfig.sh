@@ -13,8 +13,7 @@ for sym in \
 	CONFIG_PACKAGE_dae \
 	CONFIG_PACKAGE_honk \
 	CONFIG_PACKAGE_luci-app-dae-core-updater \
-	CONFIG_PACKAGE_luci-app-nikki-concord \
-	CONFIG_PACKAGE_luci-app-psnat; do
+	CONFIG_PACKAGE_luci-app-nikki-rs; do
 	grep -qx "$sym=y" "$CONFIG_FILE" || {
 		echo "::error::$sym 未进入 $CONFIG_FILE —— 包源克隆失败、Makefile 未被扫描或依赖未满足"
 		fail=$((fail + 1))
