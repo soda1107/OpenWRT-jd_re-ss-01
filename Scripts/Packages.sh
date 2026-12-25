@@ -9,7 +9,7 @@ export GIT_TERMINAL_PROMPT=0
 WORKSPACE="${GITHUB_WORKSPACE:-$(dirname "$(dirname "$(realpath "$0")")")}"
 LOCK_FILE="$WORKSPACE/packages.lock"
 
-REQUIRED_PKGS="argon luci-app-daeuniverse nikki-rs"
+REQUIRED_PKGS="argon luci-app-daeuniverse momo openwrt-psnat"
 
 CLONE_FAILED=0
 CLONE_WARNED=0
@@ -121,7 +121,24 @@ UPDATE_PACKAGE "timecontrol" "sirpdboy/luci-app-timecontrol" "main"
 UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac sing-box luci-app-homeproxy luci-app-timewol luci-app-wolplus luci-app-wolultra"
 #UPDATE_PACKAGE "vnt" "lmq8267/luci-app-vnt" "main"
 UPDATE_PACKAGE "luci-app-daeuniverse" "QiuSimons/luci-app-daeuniverse" "master"
-UPDATE_PACKAGE "nikki-rs" "CHKayanami/OpenWrt-nikki-rs" "main"
+UPDATE_PACKAGE "openwrt-psnat" "JohnsonRan/openwrt-psnat" "main"
+
+# Imported packages may still name the retired feed-local Rust helpers.
+# Rewrite those declarations to the current OpenWrt core helpers.
+MIGRATE_RUST_PACKAGE_HELPERS() {
+	local makefile
+	while IFS= read -r -d '' makefile; do
+		if grep -Fq 'feeds/packages/lang/rust/' "$makefile" || grep -Fxq 'PKG_BUILD_DEPENDS:=rust/host' "$makefile"; then
+			sed -i \
+				-e "s|\$(TOPDIR)/feeds/packages/lang/rust/rust-package.mk|\$(TOPDIR)/include/rust-package.mk|g" \
+				-e "s|\$(TOPDIR)/feeds/packages/lang/rust/rust-host-build.mk|\$(TOPDIR)/include/rust-host-build.mk|g" \
+				-e "s|\$(TOPDIR)/feeds/packages/lang/rust/rust-values.mk|\$(TOPDIR)/include/rust-values.mk|g" \
+				-e '/^PKG_BUILD_DEPENDS:=rust\/host$/d' \
+				"$makefile"
+		fi
+	done < <(find . -type f -name Makefile -print0)
+}
+MIGRATE_RUST_PACKAGE_HELPERS
 
 DAEU_INIT=./luci-app-daeuniverse/luci-app-daeuniverse/root/etc/init.d/daeuniverse
 bash "$WORKSPACE/Scripts/Cores.sh" patch-init "$DAEU_INIT" || exit 1

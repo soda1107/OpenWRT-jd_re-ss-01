@@ -15,13 +15,11 @@ if (typeof L !== 'undefined' && L && L.env && (L.env.rpctimeout == null || L.env
 var callActions = {
 	update_honk: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_honk', expect: {} }),
 	update_dae: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_dae', expect: {} }),
+	update_singbox: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_singbox', expect: {} }),
 	update_all: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_all', expect: {} }),
-	update_clash: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_clash', expect: {} }),
-	update_plugin: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_plugin', expect: {} }),
-	update_nikki: rpc.declare({ object: 'luci.dae-core-updater', method: 'update_nikki', expect: {} }),
 	rollback_honk: rpc.declare({ object: 'luci.dae-core-updater', method: 'rollback_honk', expect: {} }),
 	rollback_dae: rpc.declare({ object: 'luci.dae-core-updater', method: 'rollback_dae', expect: {} }),
-	rollback_clash: rpc.declare({ object: 'luci.dae-core-updater', method: 'rollback_clash', expect: {} })
+	rollback_singbox: rpc.declare({ object: 'luci.dae-core-updater', method: 'rollback_singbox', expect: {} })
 };
 
 function stateText(state) {
@@ -45,11 +43,9 @@ function coreLabel(core) {
 	switch (core) {
 	case 'honk': return 'honk-core';
 	case 'dae': return 'dae';
+	case 'singbox': return 'sing-box';
 	case 'both': return 'honk-core、dae';
-	case 'all': return 'honk-core、dae';
-	case 'clash': return 'clash-rs';
-	case 'plugin': return 'nikki-rs 插件';
-	case 'nikki': return 'clash-rs 与 nikki-rs 插件';
+	case 'all': return 'honk-core、dae 与 sing-box';
 	default: return core || '';
 	}
 }
@@ -94,13 +90,10 @@ return view.extend({
 			luci: E('td', { 'class': 'td' }, '—'),
 			honk: E('td', { 'class': 'td' }, '—'),
 			dae: E('td', { 'class': 'td' }, '—'),
+			singbox: E('td', { 'class': 'td' }, '—'),
 			honk_backup: E('td', { 'class': 'td' }, '—'),
 			dae_backup: E('td', { 'class': 'td' }, '—'),
-			clash: E('td', { 'class': 'td' }, '—'),
-			clash_backup: E('td', { 'class': 'td' }, '—'),
-			nikki_plugin: E('td', { 'class': 'td' }, '—'),
-			nikki_pkg: E('td', { 'class': 'td' }, '—'),
-			clash_pkg: E('td', { 'class': 'td' }, '—')
+			singbox_backup: E('td', { 'class': 'td' }, '—'),
 		};
 		this._statusCells = statusCells;
 
@@ -111,13 +104,11 @@ return view.extend({
 			check: E('button', { 'class': 'btn cbi-button cbi-button-action', 'click': function(ev) { ev.preventDefault(); self.doCheck(true); } }, '检查更新'),
 			update_honk: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'honk'); } }, '更新 honk'),
 			update_dae: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'dae'); } }, '更新 dae'),
-			update_all: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'all'); } }, '更新 honk+dae'),
-			update_clash: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'clash'); } }, '更新 clash-rs'),
-			update_plugin: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'plugin'); } }, '更新 nikki-rs 插件'),
-			update_nikki: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'nikki'); } }, '更新 clash-rs+插件'),
+			update_singbox: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'singbox'); } }, '更新 sing-box'),
+			update_all: E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': function(ev) { ev.preventDefault(); self.startAction('update', 'all'); } }, '全部更新'),
 			rollback_honk: E('button', { 'class': 'btn cbi-button cbi-button-reset', 'click': function(ev) { ev.preventDefault(); self.startAction('rollback', 'honk'); } }, '回滚 honk'),
 			rollback_dae: E('button', { 'class': 'btn cbi-button cbi-button-reset', 'click': function(ev) { ev.preventDefault(); self.startAction('rollback', 'dae'); } }, '回滚 dae'),
-			rollback_clash: E('button', { 'class': 'btn cbi-button cbi-button-reset', 'click': function(ev) { ev.preventDefault(); self.startAction('rollback', 'clash'); } }, '回滚 clash-rs')
+			rollback_singbox: E('button', { 'class': 'btn cbi-button cbi-button-reset', 'click': function(ev) { ev.preventDefault(); self.startAction('rollback', 'singbox'); } }, '回滚 sing-box')
 		};
 		this._buttons = buttons;
 
@@ -132,8 +123,8 @@ return view.extend({
 		var content = E('div', {}, [
 			E('h2', {}, '代理核心更新'),
 			E('div', { 'class': 'cbi-map-descr' },
-				'从上游 release 下载并校验 honk-core / dae（QiuSimons/luci-app-daeuniverse）、clash-rs 核心（CHKayanami/clash-rs）以及 nikki-rs 插件包（CHKayanami/OpenWrt-nikki-rs），直接更新本机，不需要重编固件。' +
-				'DAE 更新前会校验 luci-app-daeuniverse 版本门与 release init 脚本（忽略本机 resolv 补丁）；clash-rs 按本机 minimal/standard 类型与目标架构匹配资产；插件包按本机 OpenWrt 架构与分支下载本地归档，只安装 nikki-rs / luci-app-nikki-rs 及已安装的语言包。'),
+				'从上游 release 下载并校验 honk-core / dae（QiuSimons/luci-app-daeuniverse）和 sing-box（SagerNet/sing-box 最新稳定版）核心，直接替换本机二进制，不需要重编固件。' +
+				'daeuniverse 更新前会校验 luci-app-daeuniverse 版本门与 release init 脚本（忽略本机 resolv 补丁）；concord 核心由 luci-app-nikki-concord 自带更新功能管理。'),
 
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, 'GitHub 加速服务器'),
@@ -142,7 +133,7 @@ return view.extend({
 					E('div', { 'class': 'cbi-value-field' }, [
 						acceleratorInput,
 						E('div', { 'class': 'cbi-value-description' },
-							'检查更新和下载核心/插件包时，GitHub 地址会改写成“前缀 + 原地址”，例如 https://gh-proxy.com/https://github.com/...（API 请求也走同一前缀）。' +
+							'检查更新和下载核心时，GitHub 地址会改写成“前缀 + 原地址”，例如 https://gh-proxy.com/https://github.com/...（API 请求也走同一前缀）。' +
 							'默认 https://gh-proxy.com/；也可填 https://gh-proxy.org/ 或完整的 https://gh-proxy.com/https://github.com/ 形式（会自动截成前缀）。' +
 							'留空并保存表示直连 GitHub。保存后会立即重新检查更新。')
 					])
@@ -166,25 +157,16 @@ return view.extend({
 						E('td', { 'class': 'td' }, 'dae 当前 commit'), statusCells.dae
 					]),
 					E('tr', { 'class': 'tr' }, [
+						E('td', { 'class': 'td' }, 'sing-box 当前版本'), statusCells.singbox
+					]),
+					E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td' }, 'honk-core 可回滚版本'), statusCells.honk_backup
 					]),
 					E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td' }, 'dae 可回滚版本'), statusCells.dae_backup
 					]),
 					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, 'clash-rs 当前版本'), statusCells.clash
-					]),
-					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, 'clash-rs 可回滚版本'), statusCells.clash_backup
-					]),
-					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, 'luci-app-nikki-rs 当前版本'), statusCells.nikki_plugin
-					]),
-					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, 'nikki-rs 当前版本'), statusCells.nikki_pkg
-					]),
-					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, 'clash-rs 当前 apk 包版本'), statusCells.clash_pkg
+						E('td', { 'class': 'td' }, 'sing-box 可回滚版本'), statusCells.singbox_backup
 					])
 				])
 			]),
@@ -196,18 +178,16 @@ return view.extend({
 					buttons.check, ' ',
 					buttons.update_honk, ' ',
 					buttons.update_dae, ' ',
+					buttons.update_singbox, ' ',
 					buttons.update_all, ' ',
-					buttons.update_clash, ' ',
-					buttons.update_plugin, ' ',
-					buttons.update_nikki, ' ',
 					buttons.rollback_honk, ' ',
 					buttons.rollback_dae, ' ',
-					buttons.rollback_clash
+					buttons.rollback_singbox
 				]),
 				E('div', { 'class': 'cbi-map-descr', 'style': 'margin-top: .75em' },
 					'daeuniverse 组的版本门要求本机 luci-app-daeuniverse 与对应 release 中的版本一致，更新时还会比对 release 的 init 脚本；' +
-					'更新当前活跃核心会重启 daeuniverse 服务，代理/DNS 会短暂中断；启动自检失败会自动回滚。' +
-					'clash-rs 更新会重启 nikki-rs 服务（若正在运行），启动自检失败也会自动回滚；nikki-rs 插件包更新只使用本地归档安装 nikki-rs / luci-app-nikki-rs 及已安装语言包，不修改 world，插件包更新不支持自动回滚。')
+					'sing-box 从 SagerNet 官方最新稳定版按设备 DISTRIB_ARCH 下载 openwrt apk，只提取并替换 /usr/bin/sing-box（不覆盖 momo 配置与 init）。' +
+					'更新当前活跃核心或 sing-box 会重启 daeuniverse / momo 服务，代理/DNS 会短暂中断；启动自检失败会自动回滚。')
 			]),
 
 			E('div', { 'class': 'cbi-section' }, [
@@ -238,19 +218,15 @@ return view.extend({
 
 		var cells = this._statusCells;
 		var cores = res.cores || {};
-		var h = cores.honk || {}, d = cores.dae || {};
-		var n = res.nikki || {};
+		var h = cores.honk || {}, d = cores.dae || {}, sb = res.singbox || {};
 		cells.active.textContent = res.active_core || '—';
 		cells.luci.textContent = res.installed_luci || '未知';
 		cells.honk.textContent = h.commit || '未知';
 		cells.dae.textContent = d.commit || '未知';
+		cells.singbox.textContent = sb.version || '未知';
 		cells.honk_backup.textContent = h.backup_commit || '无';
 		cells.dae_backup.textContent = d.backup_commit || '无';
-		cells.clash.textContent = n.clash_version ? (n.clash_version + '（' + (n.clash_type || '未知') + '）') : '未知';
-		cells.clash_backup.textContent = n.clash_backup || '无';
-		cells.nikki_plugin.textContent = n.plugin_version || '未安装';
-		cells.nikki_pkg.textContent = n.nikki_version || '未安装';
-		cells.clash_pkg.textContent = n.clash_package || '未安装';
+		cells.singbox_backup.textContent = sb.backup_version || '无';
 
 		var job = res.job || {};
 		var state = job.state || 'idle';
@@ -269,7 +245,6 @@ return view.extend({
 		} else if (running) {
 			this._jobRunning = true;
 		}
-
 		this.refreshButtons();
 	},
 
@@ -291,7 +266,6 @@ return view.extend({
 		var job = st.job || {};
 		var busy = (job.state === 'running');
 		var cores = st.cores || {};
-		var nk = st.nikki || {};
 		var b = this._buttons;
 
 		var dae = chk.daeuniverse || {};
@@ -300,25 +274,19 @@ return view.extend({
 		var honkUpd = !!(dlatest.honk && dlatest.honk.update);
 		var daeUpd = !!(dlatest.dae && dlatest.dae.update);
 		var daeGate = daeOk && !!dae.core_only;
-
-		var ncheck = chk.nikki || {};
-		var ncore = ncheck.core || {};
-		var nplugin = ncheck.plugin || {};
-		var ncoreUpd = !!(ncheck && ncore.ok && ncore.update);
-		var npluginUpd = !!(ncheck && nplugin.ok && nplugin.update);
-		var nAnyUpd = !!(ncoreUpd || npluginUpd);
+		var sb = chk.singbox || {};
+		var sbOk = !!(chk.ok && sb.ok);
+		var sbUpd = !!(sbOk && sb.update);
 
 		b.check.disabled = this._checking;
 		b.update_honk.disabled = busy || !daeGate || !honkUpd;
 		b.update_dae.disabled = busy || !daeGate || !daeUpd;
-		b.update_all.disabled = busy || !daeOk || !daeGate || !(honkUpd || daeUpd);
-		b.update_clash.disabled = busy || !ncoreUpd;
-		b.update_plugin.disabled = busy || !npluginUpd;
-		b.update_nikki.disabled = busy || !(ncore.ok && nplugin.ok && nAnyUpd);
+		b.update_singbox.disabled = busy || !sbOk || !sbUpd;
+		b.update_all.disabled = busy || !daeOk || !daeGate || !sbOk || !(honkUpd || daeUpd || sbUpd);
 
 		b.rollback_honk.disabled = busy || !(cores.honk && cores.honk.backup_commit);
 		b.rollback_dae.disabled = busy || !(cores.dae && cores.dae.backup_commit);
-		b.rollback_clash.disabled = busy || !nk.clash_backup;
+		b.rollback_singbox.disabled = busy || !(st.singbox && st.singbox.backup_version);
 	},
 
 	renderDaeuniverseCheck: function(dae) {
@@ -364,84 +332,37 @@ return view.extend({
 		return E('div', {}, nodes);
 	},
 
-	renderNikkiCheck: function(nikki) {
-		var nodes = [E('h4', { 'style': 'margin: 1em 0 .5em' }, 'nikki-rs（clash-rs / 插件包）')];
-		var core = (nikki && nikki.core) || {};
-		var plugin = (nikki && nikki.plugin) || {};
-
-		if (!core.ok) {
+	renderSingboxCheck: function(sb) {
+		var nodes = [E('h4', { 'style': 'margin: 1em 0 .5em' }, 'sing-box（SagerNet/sing-box 最新稳定版）')];
+		if (!sb || !sb.ok) {
 			nodes.push(E('div', { 'class': 'alert-message danger' },
-				'检查 clash-rs 更新失败：' + (core.error || '未知错误')));
-		} else {
-			nodes.push(E('table', { 'class': 'table' }, [
-				E('tr', { 'class': 'tr' }, [
-					E('th', { 'class': 'th' }, '核心'),
-					E('th', { 'class': 'th' }, '本机'),
-					E('th', { 'class': 'th' }, '上游'),
-					E('th', { 'class': 'th' }, '说明')
-				]),
-				E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td' }, 'clash-rs（' + (core.type || '?') + ' / ' + (core.target || '?') + '）'),
-					E('td', { 'class': 'td' }, core.installed || '未知'),
-					E('td', { 'class': 'td' }, core.latest || '未知'),
-					E('td', { 'class': 'td' }, core.update ? '可更新' : '已是最新')
-				])
-			]));
-			nodes.push(E('p', {}, [
-				E('strong', {}, 'clash-rs 最新 release：'),
-				core.release_url ? E('a', { 'href': core.release_url, 'target': '_blank', 'rel': 'noopener noreferrer' }, core.latest || '未知') : (core.latest || '未知'),
-				'（发布时间 ' + (core.published_at || '未知') + '，资产 ' + (core.asset || '未知') + '）'
-			]));
+				'检查 sing-box 更新失败：' + ((sb && sb.error) || '未知错误')));
+			return E('div', {}, nodes);
 		}
-
-		if (!plugin.ok) {
-			nodes.push(E('div', { 'class': 'alert-message danger' },
-				'检查 nikki-rs 插件更新失败：' + (plugin.error || '未知错误')));
-		} else {
-			var installed = plugin.installed || {};
-			var latest = plugin.latest || {};
-			var fallbackLatest = (typeof plugin.latest === 'string' && plugin.latest) ? plugin.latest : '未知';
-			var updates = plugin.updates || {};
-			var luciUpd = (updates.luci !== undefined) ? !!updates.luci : !!plugin.update;
-			var nikkiUpd = (updates.nikki !== undefined) ? !!updates.nikki : !!plugin.update;
-			var rows = [
-				E('tr', { 'class': 'tr' }, [
-					E('th', { 'class': 'th' }, '插件包'),
-					E('th', { 'class': 'th' }, '本机'),
-					E('th', { 'class': 'th' }, '上游 feed'),
-					E('th', { 'class': 'th' }, '说明')
-				]),
-				E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td' }, 'luci-app-nikki-rs'),
-					E('td', { 'class': 'td' }, installed.luci || '未知'),
-					E('td', { 'class': 'td' }, latest.luci || fallbackLatest),
-					E('td', { 'class': 'td' }, luciUpd ? '可更新' : '已是最新')
-				]),
-				E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td' }, 'nikki-rs'),
-					E('td', { 'class': 'td' }, installed.nikki || '未知'),
-					E('td', { 'class': 'td' }, latest.nikki || fallbackLatest),
-					E('td', { 'class': 'td' }, nikkiUpd ? '可更新' : '已是最新')
-				])
-			];
-			var i18n = plugin.i18n || [];
-			i18n.forEach(function(item) {
-				rows.push(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td' }, item.name || '未知'),
-					E('td', { 'class': 'td' }, item.installed || '未知'),
-					E('td', { 'class': 'td' }, item.latest || '未提供'),
-					E('td', { 'class': 'td' }, item.update ? '可更新' : '已是最新')
-				]));
-			});
-			nodes.push(E('table', { 'class': 'table' }, rows));
-			var feedHref = plugin.feed || plugin.index_url || plugin.release_url || plugin.source || '';
-			var feedLabel = plugin.source || plugin.feed || plugin.index_url || plugin.release_url || '未知';
-			nodes.push(E('p', {}, [
-				E('strong', {}, 'nikki-rs 插件官方 feed：'),
-				feedHref ? E('a', { 'href': feedHref, 'target': '_blank', 'rel': 'noopener noreferrer' }, feedLabel) : feedLabel,
-				'（架构/分支 ' + (plugin.arch || '?') + ' / ' + (plugin.branch || '?') + '）'
-			]));
-		}
+		var latest = sb.latest || {};
+		nodes.push(E('p', {}, [
+			E('strong', {}, '最新稳定版：'),
+			sb.release_url ? E('a', { 'href': sb.release_url, 'target': '_blank', 'rel': 'noopener noreferrer' }, sb.tag || sb.version || '未知') : (sb.tag || sb.version || '未知'),
+			'（发布时间 ' + (sb.published_at || '未知') + '，设备架构 ' + (sb.arch || '未知') + '）'
+		]));
+		var rows = [
+			E('tr', { 'class': 'tr' }, [
+				E('th', { 'class': 'th' }, '项目'),
+				E('th', { 'class': 'th' }, '本机'),
+				E('th', { 'class': 'th' }, '上游'),
+				E('th', { 'class': 'th' }, '资产'),
+				E('th', { 'class': 'th' }, '说明')
+			]),
+			E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td' }, 'sing-box'),
+				E('td', { 'class': 'td' }, sb.installed || '未安装/未知'),
+				E('td', { 'class': 'td' }, latest.version || sb.version || '未知'),
+				E('td', { 'class': 'td' }, latest.asset || '未知'),
+				E('td', { 'class': 'td' }, sb.update ? '可更新' : '已是最新')
+			])
+		];
+		nodes.push(E('table', { 'class': 'table' }, rows));
+		nodes.push(E('div', { 'class': 'alert-message info' }, sb.message || ''));
 		return E('div', {}, nodes);
 	},
 
@@ -461,7 +382,7 @@ return view.extend({
 		}
 		dom.content(this._checkArea, E('div', {}, [
 			this.renderDaeuniverseCheck(chk.daeuniverse || {}),
-			this.renderNikkiCheck(chk.nikki || {})
+			this.renderSingboxCheck(chk.singbox || {})
 		]));
 	},
 
@@ -532,30 +453,21 @@ return view.extend({
 			ui.addNotification(null, E('p', {}, '已有任务在运行，请等待结束。'), 'warning');
 			return;
 		}
-		var labels = {
-			honk: 'honk-core',
-			dae: 'dae',
-			all: 'honk-core 与 dae',
-			clash: 'clash-rs',
-			plugin: 'nikki-rs 插件',
-			nikki: 'clash-rs 与 nikki-rs 插件'
-		};
+		var labels = { honk: 'honk-core', dae: 'dae', singbox: 'sing-box', all: 'honk-core、dae 与 sing-box' };
 		var active = st.active_core || 'honk';
 		var msg;
 		if (action === 'update') {
-			msg = '确定从上游最新 release 更新 ' + (labels[target] || target) + '？';
+			msg = '确定从上游最新 release 更新 ' + labels[target] + ' 核心？';
 			if (target === 'all' || target === active)
 				msg += '\n\n更新当前活跃核心（' + active + '）会重启 daeuniverse 服务，代理/DNS 将短暂中断；启动自检失败会自动回滚。';
-			if (target === 'clash' || target === 'nikki')
-				msg += '\n\n更新 clash-rs 会重启 nikki-rs 服务（若正在运行），代理将短暂中断；启动自检失败会自动回滚。';
-			if (target === 'plugin' || target === 'nikki')
-				msg += '\n\n更新插件包会替换 nikki-rs / luci-app-nikki-rs（以及已安装的语言包）并重启 nikki-rs 服务；插件包更新不支持自动回滚。';
+			if (target === 'all' || target === 'singbox')
+				msg += '\n\n更新 sing-box 会重启 momo 服务，代理/DNS 将短暂中断；启动自检失败会自动回滚。';
 		} else {
-			msg = '确定将 ' + (labels[target] || target) + ' 核心回滚到备份版本？';
+			msg = '确定将 ' + labels[target] + ' 核心回滚到备份版本？';
 			if (target === 'all' || target === active)
 				msg += '\n\n回滚当前活跃核心会重启 daeuniverse 服务。';
-			if (target === 'clash')
-				msg += '\n\n回滚 clash-rs 会重启 nikki-rs 服务（若正在运行），代理将短暂中断。';
+			if (target === 'all' || target === 'singbox')
+				msg += '\n\n回滚 sing-box 会重启 momo 服务。';
 		}
 		if (!window.confirm(msg))
 			return;

@@ -70,8 +70,9 @@ jobs:
   core:
     name: ${{inputs.WRT_SOURCE}}
     # 固定 24.04：上游 init 脚本不支持 26.04
+    # GitHub-hosted runner 单 job 硬上限 6 小时，写超过 360 也不会延长
     runs-on: ubuntu-24.04
-    timeout-minutes: 480
+    timeout-minutes: 360
     steps:
       - name: Install BC
         env:
@@ -95,16 +96,23 @@ jobs:
 
       - name: Checkout Projects
         uses: actions/checkout@v7
+
+      - name: Restore apt package cache
+        id: cache-apt
+        uses: actions/cache/restore@v4
+        with:
+          path: .apt-cache/archives
+          key: apt-${{ runner.os }}-${{ hashFiles('.github/scripts/init-build-environment.sh') }}
+          restore-keys: |
+            apt-${{ runner.os }}-
+
       - name: Initialization Environment
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          # free-disk-space@v2 的 remove_packages 已含 firefox 并自跑 purge，此处不重复
-          sudo -E apt -yqq update
-          sudo -E apt -yqq clean
-          sudo -E apt -yqq install libfuse-dev sparse qemu-user-static
-          sudo bash -c 'set -o pipefail; curl -fsSL --retry 3 --retry-delay 5 https://build-scripts.immortalwrt.org/init_build_environment.sh | bash'
-          sudo -E systemctl daemon-reload
+          # 本地精简初始化：跳过 apt full-upgrade 和 Recommends，避免拉取 texlive/内核等大包
+          sudo -E env DEBIAN_FRONTEND=noninteractive \
+            bash "$GITHUB_WORKSPACE/.github/scripts/init-build-environment.sh"
           sudo -E timedatectl set-timezone "Asia/Shanghai"
           # 上游脚本无 set -e，缺件不报错
           for tool in clang lld ccache upx upx-ucl padjffs2 po2lmo gh; do
@@ -115,6 +123,13 @@ jobs:
           if command -v go >/dev/null 2>&1; then
             echo "GO_INSTALLED=true" >> "$GITHUB_ENV"
           fi
+
+      - name: Save apt package cache
+        if: steps.cache-apt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .apt-cache/archives
+          key: apt-${{ runner.os }}-${{ hashFiles('.github/scripts/init-build-environment.sh') }}
 
       - name: Install Honk Toolchain
         if: env.WRT_TEST != 'true'

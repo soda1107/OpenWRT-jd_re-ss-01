@@ -7,8 +7,8 @@ PKG_VERSION:=1.5.0
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 
-LUCI_TITLE:=LuCI support for updating DAE Universe and nikki-rs cores/plugins
-LUCI_DESCRIPTION:=Download, verify and install honk-core, dae, clash-rs and nikki-rs packages from upstream releases without rebuilding the firmware.
+LUCI_TITLE:=LuCI support for updating DAE Universe and sing-box core binaries
+LUCI_DESCRIPTION:=Download, verify and install honk-core, dae and sing-box binaries from upstream releases without rebuilding the firmware.
 LUCI_PKGARCH:=all
 LUCI_DEPENDS:=+luci-base +rpcd +curl +ca-bundle +jsonfilter +apk-openssl
 

@@ -5,7 +5,7 @@ SELF=/usr/libexec/dae-core-updater
 
 case "$1" in
 list)
-	printf '%s\n' '{"status":{},"check":{},"set_accelerator":{"accelerator":"String"},"update_honk":{},"update_dae":{},"update_all":{},"update_clash":{},"update_plugin":{},"update_nikki":{},"rollback_honk":{},"rollback_dae":{},"rollback_all":{},"rollback_clash":{}}'
+	printf '%s\n' '{"status":{},"check":{},"set_accelerator":{"accelerator":"String"},"update_honk":{},"update_dae":{},"update_singbox":{},"update_all":{},"rollback_honk":{},"rollback_dae":{},"rollback_singbox":{},"rollback_all":{}}'
 	;;
 call)
 	case "$2" in
@@ -23,17 +23,11 @@ call)
 		update_dae)
 			exec "$SELF" start update dae
 			;;
+		update_singbox)
+			exec "$SELF" start update singbox
+			;;
 		update_all)
 			exec "$SELF" start update all
-			;;
-		update_clash)
-			exec "$SELF" start update clash
-			;;
-		update_plugin)
-			exec "$SELF" start update plugin
-			;;
-		update_nikki)
-			exec "$SELF" start update nikki
 			;;
 		rollback_honk)
 			exec "$SELF" start rollback honk
@@ -41,11 +35,11 @@ call)
 		rollback_dae)
 			exec "$SELF" start rollback dae
 			;;
+		rollback_singbox)
+			exec "$SELF" start rollback singbox
+			;;
 		rollback_all)
 			exec "$SELF" start rollback all
-			;;
-		rollback_clash)
-			exec "$SELF" start rollback clash
 			;;
 		*)
 			exit 1
