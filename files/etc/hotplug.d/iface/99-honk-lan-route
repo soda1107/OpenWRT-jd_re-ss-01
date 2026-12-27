@@ -66,25 +66,25 @@ update_file() {
 }
 
 apply_rule() {
-	local before=$CHANGED found= bare= quoted= seen=
+	local before=$CHANGED found= addrs= seen= rule=
 	for d in "$LAN_DEV" "$(wan_dev)"; do
 		[ -n "$d" ] || continue
 		for a in $(dev_addrs "$d" | sort -u); do
 			case " $seen " in *" $a "*) continue ;; esac
 			seen="$seen $a"
 			found=1
-			bare="$bare, $a"
-			# honk 不剥离引号→裸写；dae 的 :: 要加引号，v4 加了反而可能报错
+			# IPv6 加引号，IPv4 裸写（dae 要求）
 			case "$a" in
-			*:*) quoted="$quoted, '$a'" ;;
-			*) quoted="$quoted, $a" ;;
+			*:*) addrs="$addrs, '$a'" ;;
+			*) addrs="$addrs, $a" ;;
 			esac
 		done
 	done
 	[ -n "$found" ] || return 1
-	update_file "$BASE/honk/config.d/route.dae" "    dip(fe80::/10$bare) && !dport(53) -> direct(must)"
-	update_file "$BASE/dae/config.d/routing.dae" "    dip('fe80::/10'$quoted) && !dport(53) -> direct(must)"
-	[ "$CHANGED" = "$before" ] || log "targets:${bare#, }"
+	rule="    dip('fe80::/10'$addrs) && !dport(53) -> direct(must)"
+	update_file "$BASE/honk/config.d/route.dae" "$rule"
+	update_file "$BASE/dae/config.d/routing.dae" "$rule"
+	[ "$CHANGED" = "$before" ] || log "targets:${addrs#, }"
 }
 
 apply_rule || { log "no global address yet, skipped"; exit 0; }
