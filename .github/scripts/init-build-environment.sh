@@ -147,7 +147,7 @@ EOF
 
 install_dependencies() {
 	apt_install \
-		apt-transport-https gnupg2 ca-certificates ack antlr3 asciidoc \
+		bc apt-transport-https gnupg2 ca-certificates ack antlr3 asciidoc \
 		autoconf automake autopoint binutils bison \
 		build-essential bzip2 ccache cmake cpio curl device-tree-compiler ecj fakeroot \
 		fastjar flex gawk gettext genisoimage gnutls-dev gperf haveged help2man intltool \

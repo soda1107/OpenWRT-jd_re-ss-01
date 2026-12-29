@@ -62,30 +62,30 @@ hash256_file() {
 # 校验 dl/rules.zip。
 # 0=有效；1=清单缺失/非法（不删文件）；2=文件坏（空或哈希不匹配）；3=工具/读取失败；4=文件缺失。
 verify_rules() {
-	local quiet="${1:-0}" sha actual hash_rc=0
+	local quiet="${1:-0}" level="${2:-warning}" sha actual hash_rc=0
 	sha="$(geodata_sha)"
 	if [ -z "$sha" ]; then
 		if [ "$quiet" -eq 0 ]; then
-			log "::error::$GEODATA_CACHE 缺失、为空或无首条合法的 tag/sha256；无法校验 dl/rules.zip"
+			log "::$level::$GEODATA_CACHE 缺失、为空或无首条合法的 tag/sha256；无法校验 dl/rules.zip"
 		fi
 		return 1
 	fi
 	if [ ! -s dl/rules.zip ]; then
 		if [ "$quiet" -eq 0 ]; then
-			log "::error::dl/rules.zip 缺失或为空 —— geodata 下载失败"
+			log "::$level::dl/rules.zip 缺失或为空 —— geodata 下载失败"
 		fi
 		if [ -e dl/rules.zip ]; then return 2; else return 4; fi
 	fi
 	actual="$(hash256_file dl/rules.zip)" || hash_rc=$?
 	if [ "$hash_rc" -ne 0 ] || [ -z "$actual" ]; then
 		if [ "$quiet" -eq 0 ]; then
-			log "::error::无法计算 dl/rules.zip 的 sha256（哈希工具缺失或读取失败）"
+			log "::$level::无法计算 dl/rules.zip 的 sha256（哈希工具缺失或读取失败）"
 		fi
 		return 3
 	fi
 	if [ "$actual" != "$sha" ]; then
 		if [ "$quiet" -eq 0 ]; then
-			log "::error::dl/rules.zip 的 sha256 与 $GEODATA_CACHE 首条合法值不一致"
+			log "::$level::dl/rules.zip 的 sha256 与 $GEODATA_CACHE 首条合法值不一致"
 		fi
 		return 2
 	fi
@@ -129,10 +129,10 @@ main() {
 			break
 		fi
 
-		[ "$rc" -eq 0 ] || log "::error::download 第 $i 次 make 退出码 $rc"
-		[ "$tee_rc" -eq 0 ] || log "::error::download 第 $i 次 tee 写日志退出码 $tee_rc"
+		[ "$rc" -eq 0 ] || log "::warning::download 第 $i 次 make 退出码 $rc"
+		[ "$tee_rc" -eq 0 ] || log "::warning::download 第 $i 次 tee 写日志退出码 $tee_rc"
 		if [ -n "$failed" ]; then
-			log_failed_packages "::error::download 第 $i 次失败包: " "$failed"
+			log_failed_packages "::warning::download 第 $i 次失败包: " "$failed"
 			# 串行诊断每轮都做（含末轮）；正文同时进 stdout 与 download.log。
 			for pkg in $failed; do
 				log "::group::$pkg 串行下载"
@@ -144,7 +144,7 @@ main() {
 					log "::warning::$pkg 串行诊断退出码 make=${pipe_status[0]} tee=${pipe_status[1]:-0}"
 				fi
 				serial_body="$(tail -n 40 "$serial_log")"
-				printf '%s\n' "$serial_body"
+				# tee 已实时输出全文，不再重复打印 tail
 				printf '%s\n' "$serial_body" >>"$LOG_FILE"
 				rm -f "$serial_log"
 				log "::endgroup::"
@@ -166,8 +166,8 @@ main() {
 		rm -f "$round_log_file"
 	done
 
-	# .lock 是 0 字节，排除；只告警，不影响成功判定。
-	bad="$(find dl -type f -size 0 ! -path 'dl/go-mod-cache/*' ! -name '*.lock' 2>/dev/null || true)"
+	# 只查 dl 根目录归档，子目录里的 crate 测试桩文件不查；只告警不影响判定。
+	bad="$(find dl -maxdepth 1 -type f -size 0 ! -name '*.lock' 2>/dev/null || true)"
 	if [ -n "$bad" ]; then
 		log "::warning::发现 0 字节文件（可能是下载残留，请留意）："
 		log "$bad"

@@ -74,22 +74,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
-      - name: Install BC
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          echo "WRT_START=$(date +%s)" >> "$GITHUB_ENV"
-          sudo -E apt -yqq install bc
+      - name: Record Start Time
+        run: echo "WRT_START=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Free Disk Space
         uses: endersonmenezes/free-disk-space@v2
         with:
-          remove_android: true
+          remove_android: false
           remove_dotnet: true
           remove_haskell: true
           remove_tool_cache: true
           remove_swap: true
-          remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox postgresql* temurin-* *llvm* mysql* dotnet-sdk-*"
+          remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox postgresql* temurin-* mysql* dotnet-sdk-*"
           remove_packages_one_command: true
           remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/share/glade* /usr/local/share/chromium /usr/local/share/powershell"
           testing: false
@@ -99,7 +95,7 @@ jobs:
 
       - name: Restore apt package cache
         id: cache-apt
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .apt-cache/archives
           key: apt-${{ runner.os }}-${{ hashFiles('.github/scripts/init-build-environment.sh') }}
@@ -123,29 +119,15 @@ jobs:
           if command -v go >/dev/null 2>&1; then
             echo "GO_INSTALLED=true" >> "$GITHUB_ENV"
           fi
+          # init 以 root 运行，归还 apt 缓存属主避免 tar 读取 lock/partial 失败
+          sudo chown -R "$(id -u):$(id -g)" .apt-cache
 
       - name: Save apt package cache
         if: steps.cache-apt.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .apt-cache/archives
           key: apt-${{ runner.os }}-${{ hashFiles('.github/scripts/init-build-environment.sh') }}
-
-      - name: Install Honk Toolchain
-        if: env.WRT_TEST != 'true'
-        run: |
-          # HOME=/root：sudo -E 会把 root 属主文件留在 runner 家目录
-          sudo -E env HOME=/root bash "$GITHUB_WORKSPACE/Scripts/Cores.sh" toolchain
-          sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache" 2>/dev/null || true
-          # 校验工具链可用
-          for tool in cargo rustc bpf-linker zig cargo-zigbuild; do
-            command -v "$tool" >/dev/null || { echo "::error::honk 工具链缺少 $tool"; exit 1; }
-          done
-          {
-            echo "CARGO_HOME=/usr/local/cargo"
-            echo "RUSTUP_HOME=/usr/local/rustup"
-          } >> "$GITHUB_ENV"
-          echo "/usr/local/cargo/bin" >> "$GITHUB_PATH"
 
       - name: Setup Go
         if: env.GO_INSTALLED != 'true'
@@ -202,6 +184,29 @@ jobs:
           $GITHUB_WORKSPACE/Scripts/Packages.sh
           $GITHUB_WORKSPACE/Scripts/Handles.sh
 
+      - name: Check Prebuilt Cores
+        id: core-prebuilt
+        if: env.WRT_TEST != 'true'
+        run: |
+          N=$(grep -cE '^(honk|dae)-prebuilt ' packages.lock 2>/dev/null || true)
+          echo "complete=$([ "${N:-0}" -eq 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Honk Toolchain (fallback)
+        # 预编译 2/2 命中时无需源码编译工具链，跳过安装
+        if: env.WRT_TEST != 'true' && steps.core-prebuilt.outputs.complete != 'true'
+        run: |
+          # HOME=/root：避免在 runner 家目录留下 root 文件
+          sudo -E env HOME=/root bash "$GITHUB_WORKSPACE/Scripts/Cores.sh" toolchain
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache" 2>/dev/null || true
+          for tool in cargo rustc bpf-linker zig cargo-zigbuild; do
+            command -v "$tool" >/dev/null || { echo "::error::honk 工具链缺少 $tool"; exit 1; }
+          done
+          {
+            echo "CARGO_HOME=/usr/local/cargo"
+            echo "RUSTUP_HOME=/usr/local/rustup"
+          } >> "$GITHUB_ENV"
+          echo "/usr/local/cargo/bin" >> "$GITHUB_PATH"
+
       - name: Custom Settings
         run: |
           . $GITHUB_WORKSPACE/Scripts/function.sh
@@ -215,11 +220,13 @@ jobs:
         run: |
           cd ./wrt/
           # 内容指纹，非 commit（否则永不命中）。
-          for p in tools toolchain include rules.mk config target/linux/qualcommax/Makefile; do
+          # include/ 其余文件与 config/ 是包编译宏和 Kconfig，改动频繁但不触发工具链重编
+          TC_PATHS="tools toolchain include/toolchain.mk include/package.mk rules.mk target/linux/qualcommax/Makefile"
+          for p in $TC_PATHS; do
             [ -e "$p" ] || { echo "::error::工具链指纹路径缺失：$p"; exit 1; }
           done
           FP=$({
-            git ls-tree -r HEAD -- tools toolchain include rules.mk config target/linux/qualcommax/Makefile
+            git ls-tree -r HEAD -- $TC_PATHS target/linux/qualcommax/config-*
             grep -E '^CONFIG_(GCC|BINUTILS|CCACHE|TARGET_ARCH|TARGET_OPTIM|TARGET_CPU|TARGET_FPU|TARGET_CFLAGS|USE_MUSL|MUSL|BUILD_ALL_HOST_TOOLS|EXTERNAL_TOOLCHAIN|SDK|BPF_TOOLCHAIN|USE_LLVM|USE_MOLD|GDB|DWARVES)[A-Z_0-9]*=' .config || true
           } | sha256sum | cut -c1-16)
           echo "工具链指纹 $FP"
@@ -228,21 +235,22 @@ jobs:
 
       - name: Compute dl Fingerprint
         if: env.WRT_TEST != 'true'
-        # 只跟随包清单与配置；注释/重构 Packages.sh 不再触发 dl 重传
+        # 只跟随包选择结果与包清单，注释或未启用项改动不触发重传
         run: |
           FP=$({
             grep -hE '^[[:space:]]*UPDATE_PACKAGE[[:space:]]' "$GITHUB_WORKSPACE/Scripts/Packages.sh" |
               sed 's/[[:space:]]*#.*$//'
-            cat "$GITHUB_WORKSPACE"/Config/*.txt
+            grep -E '^CONFIG_PACKAGE_' wrt/.config || true
+            find package -name Makefile -exec sha256sum {} +
           } | sha256sum | cut -c1-16)
           [ -n "$FP" ] || { echo "::error::dl 指纹为空"; exit 1; }
-          echo "dl 指纹 $FP（UPDATE_PACKAGE 清单 + Config/*.txt）"
+          echo "dl 指纹 $FP（UPDATE_PACKAGE + .config 包选择 + 本地包 Makefile）"
           echo "DL_FP=$FP" >> "$GITHUB_ENV"
 
       - name: Cache Wrt Build - 下载缓存（dl，与 commit 无关）
         id: cache-dl
         if: env.WRT_TEST != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             wrt/dl/
@@ -253,7 +261,7 @@ jobs:
       - name: Restore ccache（滚动 key，失败也保存）
         id: cache-ccache
         if: env.WRT_TEST != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: |
             wrt/.ccache/
@@ -266,13 +274,13 @@ jobs:
         # restore 后写入，避免被旧配置覆盖；不影响 key。
         run: |
           mkdir -p ./wrt/.ccache
-          printf 'max_size = 8.0G\n' > ./wrt/.ccache/ccache.conf
-          echo "ccache max_size 已设为 8.0G（$(cat ./wrt/.ccache/ccache.conf | tr -d '\n')）"
+          printf 'max_size = 6.0G\n' > ./wrt/.ccache/ccache.conf
+          echo "ccache max_size 已设为 6.0G（$(cat ./wrt/.ccache/ccache.conf | tr -d '\n')）"
 
       - name: Cache Wrt Build - 工具链（host/toolchain，按内容指纹）
         id: cache-toolchain
         if: env.WRT_TEST != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           # 无 restore-keys：指纹不符的工具链不可用，白下载 200MB。
           path: |
@@ -283,7 +291,7 @@ jobs:
       - name: Cache Wrt Build - 目标包（staging/target，随配置变）
         id: cache-target
         if: env.WRT_TEST != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             wrt/staging_dir/target-*/
@@ -353,7 +361,7 @@ jobs:
           always() && env.WRT_TEST != 'true' && hashFiles('build.log') != '' &&
           steps.cache-ccache.outputs.cache-primary-key != ''
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: |
             wrt/.ccache/
@@ -380,7 +388,7 @@ jobs:
 
       - name: Upload Build Logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-logs-${{ env.WRT_CONFIG }}-${{ env.WRT_DATE }}
           path: |
@@ -394,18 +402,6 @@ jobs:
           if-no-files-found: warn
           #wrt/.config 是隐藏文件，默认不会被收集
           include-hidden-files: true
-
-      - name: Prune Stale Caches
-        # 复用中的不删；本次刚 save 的 ccache key 显式保留。
-        if: ${{ success() && env.WRT_TEST != 'true' }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DL_HIT: ${{ steps.cache-dl.outputs.cache-hit }}
-          TC_HIT: ${{ steps.cache-toolchain.outputs.cache-hit }}
-          TG_HIT: ${{ steps.cache-target.outputs.cache-hit }}
-          # 与 Restore/Save 共用同一主键；为空时脚本 fail closed，不删 ccache。
-          KEEP_KEY: ${{ steps.cache-ccache.outputs.cache-primary-key }}
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/prune-stale-caches.sh"
 
       - name: Machine Information
         run: |
@@ -432,7 +428,7 @@ jobs:
       - name: Upload Config Artifact
         # TEST=true 只验证配置并上传产物，不发布。
         if: ${{ always() && env.WRT_TEST == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: config-${{ env.WRT_CONFIG }}-${{ env.WRT_DATE }}
           path: |
@@ -476,3 +472,15 @@ jobs:
             - sha256sums：上传目录内各文件的校验和（改名后重新生成）
             - packages.lock：本次构建所有第三方插件的 commit
             - BUILD-INFO.txt：构建来源（源码/分支/commit/配置/时间）
+
+      - name: Prune Stale Caches
+        # 失败不清旧缓存，保留次次下次可回退的基线；成功发布后再清理
+        if: ${{ success() && env.WRT_TEST != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DL_HIT: ${{ steps.cache-dl.outputs.cache-hit }}
+          TC_HIT: ${{ steps.cache-toolchain.outputs.cache-hit }}
+          TG_HIT: ${{ steps.cache-target.outputs.cache-hit }}
+          # 与 Restore/Save 共用同一主键；为空时脚本 fail closed，不删 ccache。
+          KEEP_KEY: ${{ steps.cache-ccache.outputs.cache-primary-key }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/prune-stale-caches.sh"
