@@ -215,7 +215,7 @@ jobs:
         run: |
           cd ./wrt/
           # 内容指纹：仅纳入工具链编译相关路径与配置，排除包宏/Kconfig
-          TC_PATHS="tools toolchain include/toolchain.mk include/package.mk rules.mk target/linux/qualcommax/Makefile"
+          TC_PATHS="tools toolchain include/toolchain-build.mk include/package.mk rules.mk target/linux/qualcommax/Makefile"
           for p in $TC_PATHS; do
             [ -e "$p" ] || { echo "::error::工具链指纹路径缺失：$p"; exit 1; }
           done
