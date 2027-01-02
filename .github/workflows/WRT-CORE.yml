@@ -246,8 +246,11 @@ jobs:
         if: env.WRT_TEST != 'true'
         uses: actions/cache@v5
         with:
+          # 排除解压源码，仅留归档
           path: |
             wrt/dl/
+            !wrt/dl/cargo/registry/src/**
+            !wrt/dl/go-mod-cache/**
           key: dl-${{ env.WRT_ARCH }}-${{ env.DL_FP }}
           restore-keys: |
             dl-${{ env.WRT_ARCH }}-
@@ -263,35 +266,26 @@ jobs:
           restore-keys: |
             ccache-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-
 
-      - name: Configure ccache max_size
+      - name: Configure ccache
         if: env.WRT_TEST != 'true'
-        # restore 后写入，避免被旧配置覆盖；不影响 key。
+        # restore 后写入，开启压缩降低归档体积
         run: |
           mkdir -p ./wrt/.ccache
-          printf 'max_size = 6.0G\n' > ./wrt/.ccache/ccache.conf
-          echo "ccache max_size 已设为 6.0G（$(cat ./wrt/.ccache/ccache.conf | tr -d '\n')）"
+          printf 'max_size = 10.0G\ncompression = true\n' > ./wrt/.ccache/ccache.conf
+          echo "ccache 配置：max_size=10.0G, compression=true"
 
-      - name: Cache Wrt Build - 工具链（host/toolchain，按内容指纹）
+      - name: Cache Wrt Build - 工具链（staging + build_dir 编译 stamp）
         id: cache-toolchain
         if: env.WRT_TEST != 'true'
         uses: actions/cache@v5
         with:
-          # 无 restore-keys：指纹不符的工具链不可用，白下载 200MB。
+          # 含 build_dir 中 make stamp
           path: |
             wrt/staging_dir/host/
             wrt/staging_dir/toolchain-*/
-          key: toolchain-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ env.WRT_BRANCH }}-${{ env.WRT_TC_FP }}
-
-      - name: Cache Wrt Build - 目标包（staging/target，随配置变）
-        id: cache-target
-        if: env.WRT_TEST != 'true'
-        uses: actions/cache@v5
-        with:
-          path: |
-            wrt/staging_dir/target-*/
-          key: ${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ env.WRT_BRANCH }}-${{ env.WRT_CONFIG }}-${{ hashFiles('Config/*.txt', 'Scripts/*.sh', 'package/**') }}
-          restore-keys: |
-            ${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ env.WRT_BRANCH }}-${{ env.WRT_CONFIG }}-
+            wrt/build_dir/host/
+            wrt/build_dir/toolchain-*/
+          key: toolchain-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ env.WRT_BRANCH }}-v2-${{ env.WRT_TC_FP }}
 
       - name: Refresh 工具链 stamp（缓存命中且指纹一致才复用）
         if: env.WRT_TEST != 'true'
@@ -309,28 +303,32 @@ jobs:
             echo "缓存未命中，本次重建 tools+toolchain"
             reuse=0
           elif [ "$CACHED" != "${WRT_TC_FP:-none}" ]; then
-            echo "::warning::缓存指纹不一致（$CACHED ≠ ${WRT_TC_FP:-none}），不复用"
+            echo "::warning::缓存指纹不一致（$CACHED），不复用"
             reuse=0
           fi
 
           if [ "$reuse" = "1" ]; then
             for t in staging_dir/host/bin/sed staging_dir/host/bin/tar; do
               { [ -x "$t" ] && "$t" --version >/dev/null 2>&1; } ||
-                { echo "::warning::host 工具不可用：$t，不复用"; reuse=0; }
+                { echo "::warning::host 工具不可用：$t"; reuse=0; }
             done
             CC=$(find staging_dir/toolchain-*/bin -maxdepth 1 -name '*-gcc' -print -quit 2>/dev/null || true)
             if [ -z "$CC" ] || ! "$CC" --version >/dev/null 2>&1; then
-              echo "::warning::交叉编译器不可用（${CC:-未找到}），不复用"
+              echo "::warning::交叉编译器不可用（${CC:-未找到}）"
               reuse=0
             fi
           fi
 
           if [ "$reuse" = "1" ]; then
-            echo "复用工具链：$("$CC" --version | head -n 1)"
-            # 刷新新 clone 带来的时间戳。
-            find staging_dir -path 'staging_dir/target-*' -prune -o -type d -name stamp -print 2>/dev/null |
-              while IFS= read -r s; do find "$s" -type f -exec touch {} +; done || true
-            # 门控 stamp 最后刷，否则会被判为需重建。
+            echo "复用工具链 $("$CC" --version | head -n 1)"
+            # 按依赖层级从低到高刷新 stamp，门控 stamp 最后刷
+            for layer in .prepared .configured .built; do
+              find build_dir/host build_dir/toolchain-* -maxdepth 2 -name "$layer*" -type f -exec touch {} + 2>/dev/null || true
+            done
+            find staging_dir/host/stamp staging_dir/toolchain-*/stamp -type f \
+              ! -name '.tools_compile*' ! -name '.toolchain_compile*' -exec touch {} + 2>/dev/null || true
+            touch staging_dir/.prepared staging_dir/toolchain-*/info.mk staging_dir/toolchain-*/stamp/.gcc_final_installed 2>/dev/null || true
+            sleep 1
             find staging_dir/host/stamp staging_dir/toolchain-*/stamp -maxdepth 1 -type f \
               \( -name '.tools_compile*' -o -name '.toolchain_compile*' \) -exec touch {} + 2>/dev/null || true
           else
@@ -347,6 +345,16 @@ jobs:
       - name: Compile Firmware
         if: env.WRT_TEST != 'true'
         run: bash "$GITHUB_WORKSPACE/.github/scripts/compile-firmware.sh"
+
+      - name: Prune Stale Caches Before Save
+        # 编译成功后清理旧 dl/toolchain 缓存
+        if: ${{ success() && env.WRT_TEST != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DL_HIT: ${{ steps.cache-dl.outputs.cache-hit }}
+          TC_HIT: ${{ steps.cache-toolchain.outputs.cache-hit }}
+          PRUNE_LEGACY_TARGET: '1'
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/prune-stale-caches.sh"
 
       - name: Save ccache
         # 失败也保存避免重跑从零编译；主键取不到时跳过
@@ -466,14 +474,11 @@ jobs:
             - packages.lock：本次构建所有第三方插件的 commit
             - BUILD-INFO.txt：构建来源（源码/分支/commit/配置/时间）
 
-      - name: Prune Stale Caches
-        # 失败不清旧缓存，保留次次下次可回退的基线；成功发布后再清理
+      - name: Prune Old ccache
+        # 确认新 ccache 已存后再删旧缓存
         if: ${{ success() && env.WRT_TEST != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DL_HIT: ${{ steps.cache-dl.outputs.cache-hit }}
-          TC_HIT: ${{ steps.cache-toolchain.outputs.cache-hit }}
-          TG_HIT: ${{ steps.cache-target.outputs.cache-hit }}
-          # 与 Restore/Save 共用同一主键；为空时脚本 fail closed，不删 ccache。
+          SKIP_OTHER_CACHES: '1'
           KEEP_KEY: ${{ steps.cache-ccache.outputs.cache-primary-key }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/prune-stale-caches.sh"

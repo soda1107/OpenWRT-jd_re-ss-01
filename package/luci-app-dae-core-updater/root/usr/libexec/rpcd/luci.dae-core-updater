@@ -5,7 +5,7 @@ SELF=/usr/libexec/dae-core-updater
 
 case "$1" in
 list)
-	printf '%s\n' '{"status":{},"check":{},"set_accelerator":{"accelerator":"String"},"update_honk":{},"update_dae":{},"update_singbox":{},"update_all":{},"rollback_honk":{},"rollback_dae":{},"rollback_singbox":{},"rollback_all":{}}'
+	printf '%s\n' '{"status":{},"check":{},"set_accelerator":{"accelerator":"String"},"set_keep_running":{"keep_running":"String"},"update_honk":{},"update_dae":{},"update_both":{},"update_singbox":{},"update_all":{},"rollback_honk":{},"rollback_dae":{},"rollback_singbox":{},"rollback_all":{}}'
 	;;
 call)
 	case "$2" in
@@ -17,11 +17,20 @@ call)
 			accelerator="$(printf '%s' "$input" | jsonfilter -e '@.accelerator' 2>/dev/null)" || accelerator=""
 			exec "$SELF" set-accelerator "$accelerator"
 			;;
+		set_keep_running)
+			read -r input
+			kr="$(printf '%s' "$input" | jsonfilter -e '@.keep_running' 2>/dev/null)" || kr="1"
+			case "$kr" in true) kr=1 ;; false) kr=0 ;; esac
+			exec "$SELF" set-keep-running "$kr"
+			;;
 		update_honk)
 			exec "$SELF" start update honk
 			;;
 		update_dae)
 			exec "$SELF" start update dae
+			;;
+		update_both)
+			exec "$SELF" start update both
 			;;
 		update_singbox)
 			exec "$SELF" start update singbox

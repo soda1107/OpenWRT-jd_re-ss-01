@@ -11,6 +11,7 @@ RUN_DIR="${DAEUP_RUN_DIR:-/tmp/dae-core-updater}"
 INIT_SCRIPT="${DAEUP_INIT_SCRIPT:-/etc/init.d/daeuniverse}"
 SERVICE_SCRIPT="${DAEUP_SERVICE_SCRIPT:-/etc/init.d/daeuniverse}"
 SINGBOX_SERVICE_SCRIPT="${SINGBOXUP_SERVICE_SCRIPT:-/etc/init.d/momo}"
+SINGBOX_ALT_SERVICE_SCRIPT="${SINGBOXUP_ALT_SERVICE_SCRIPT:-/etc/init.d/sing-box}"
 JOB_STATE="$RUN_DIR/job.state"
 JOB_LOG="$RUN_DIR/job.log"
 JOB_LOCK="$RUN_DIR/job.lock"
@@ -185,6 +186,77 @@ service_name() {
 	case "$1" in
 		singbox) printf 'momo\n' ;;
 		*) printf 'daeuniverse\n' ;;
+	esac
+}
+
+core_runtime_info() {
+	local core="$1" script en pid
+	case "$core" in
+		honk | dae)
+			script="$SERVICE_SCRIPT"
+			pid=$(core_bin "$core")
+			if [ -x "$script" ] && "$script" running >/dev/null 2>&1 && pidof "$pid" >/dev/null 2>&1; then
+				printf 'running daeuniverse %s\n' "$script"
+				return 0
+			fi
+			printf 'idle daeuniverse %s\n' "$script"
+			;;
+		singbox)
+			if pidof sing-box >/dev/null 2>&1; then
+				if [ -x "$SINGBOX_SERVICE_SCRIPT" ] && "$SINGBOX_SERVICE_SCRIPT" running >/dev/null 2>&1; then
+					printf 'running momo %s\n' "$SINGBOX_SERVICE_SCRIPT"
+					return 0
+				fi
+				if [ -x "$SINGBOX_ALT_SERVICE_SCRIPT" ] && "$SINGBOX_ALT_SERVICE_SCRIPT" running >/dev/null 2>&1; then
+					printf 'running sing-box %s\n' "$SINGBOX_ALT_SERVICE_SCRIPT"
+					return 0
+				fi
+				printf 'running none\n'
+				return 0
+			fi
+			script=""
+			if [ -x "$SINGBOX_SERVICE_SCRIPT" ]; then
+				en=$(uci -q get momo.config.enabled 2>/dev/null)
+				[ "$en" = "1" ] && script="$SINGBOX_SERVICE_SCRIPT"
+			fi
+			if [ -z "$script" ] && [ -x "$SINGBOX_ALT_SERVICE_SCRIPT" ]; then
+				en=$(uci -q get sing-box.main.enabled 2>/dev/null)
+				[ "$en" = "1" ] && script="$SINGBOX_ALT_SERVICE_SCRIPT"
+			fi
+			if [ -n "$script" ] && [ "$script" = "$SINGBOX_SERVICE_SCRIPT" ]; then
+				printf 'idle momo %s\n' "$script"
+			elif [ -n "$script" ]; then
+				printf 'idle sing-box %s\n' "$script"
+			else
+				printf 'idle none\n'
+			fi
+			;;
+	esac
+}
+
+
+core_manager_enabled() {
+	local mgr="$1" en
+	case "$mgr" in
+		daeuniverse) en=$(uci -q get daeuniverse.config.enabled 2>/dev/null) ;;
+		momo) en=$(uci -q get momo.config.enabled 2>/dev/null) ;;
+		sing-box) en=$(uci -q get sing-box.main.enabled 2>/dev/null) ;;
+		*) echo 0; return 0 ;;
+	esac
+	[ "$en" = "1" ] && echo 1 || echo 0
+}
+
+
+read_keep_running() {
+	if [ -n "${KEEP_RUNNING_OVERRIDE+x}" ]; then
+		printf '%s\n' "$KEEP_RUNNING_OVERRIDE"
+		return 0
+	fi
+	local v
+	v=$(uci -c "$UCI_DIR" -q get "$UCI_CONF.updater.keep_running" 2>/dev/null || true)
+	case "$v" in
+		0 | false | off) printf '0\n' ;;
+		*) printf '1\n' ;;
 	esac
 }
 
@@ -379,21 +451,38 @@ job_json() {
 		"$(json_escape "$(state_get message)")" "$(json_escape "$logtxt")"
 }
 
-status_cmd() {
-	ensure_run_dir
-	printf '{"ok":true,"active_core":"%s","installed_luci":"%s","accelerator":"%s","cores":{"honk":{"commit":"%s","backup_commit":"%s"},"dae":{"commit":"%s","backup_commit":"%s"}},"singbox":{"version":"%s","backup_version":"%s"},"job":%s}\n' \
-		"$(active_core)" \
-		"$(json_escape "$(installed_luci)")" \
-		"$(json_escape "$(display_accelerator)")" \
-		"$(json_escape "$(read_honk_commit)")" \
-		"$(json_escape "$(backup_commit honk-core)")" \
-		"$(json_escape "$(read_dae_commit)")" \
-		"$(json_escape "$(backup_commit dae)")" \
-		"$(json_escape "$(read_singbox_version)")" \
-		"$(json_escape "$(backup_commit sing-box)")" \
-		"$(job_json)"
+core_json() {
+	local c="$1" bin v bv st mgr en j_v j_bv
+	bin=$(core_bin "$c")
+	v=$(current_commit "$c")
+	bv=$(backup_commit "$bin")
+	set -- $(core_runtime_info "$c")
+	st="$1"; mgr="$2"; en=$(core_manager_enabled "$mgr")
+	j_v=$(json_escape "$v")
+	j_bv=$(json_escape "$bv")
+	printf "{\"commit\":\"%s\",\"backup_commit\":\"%s\",\"state\":\"%s\",\"manager\":\"%s\",\"enabled\":\"%s\"}" "$j_v" "$j_bv" "$st" "$mgr" "$en"
 }
 
+
+singbox_json() {
+	local v bv st mgr en j_v j_bv
+	v=$(read_singbox_version)
+	bv=$(backup_commit sing-box)
+	set -- $(core_runtime_info singbox)
+	st="$1"; mgr="$2"; en=$(core_manager_enabled "$mgr")
+	j_v=$(json_escape "$v")
+	j_bv=$(json_escape "$bv")
+	printf "{\"version\":\"%s\",\"backup_version\":\"%s\",\"state\":\"%s\",\"manager\":\"%s\",\"enabled\":\"%s\"}" "$j_v" "$j_bv" "$st" "$mgr" "$en"
+}
+
+
+status_cmd() {
+	ensure_run_dir
+	local kr=$(read_keep_running) ac=$(active_core) il=$(installed_luci) ad=$(display_accelerator)
+	local ac_esc=$(json_escape "$ac") il_esc=$(json_escape "$il") ad_esc=$(json_escape "$ad")
+	printf '{"ok":true,"keep_running":"%s","active_core":"%s","installed_luci":"%s","accelerator":"%s","cores":{"honk":%s,"dae":%s},' "$kr" "$ac_esc" "$il_esc" "$ad_esc" "$(core_json honk)" "$(core_json dae)"
+	printf '"singbox":%s,"job":%s}\n' "$(singbox_json)" "$(job_json)"
+}
 
 set_accelerator_cmd() {
 	local raw="${1:-}" norm save conf
@@ -425,6 +514,22 @@ set_accelerator_cmd() {
 		return 0
 	fi
 	printf '{"ok":true,"accelerator":"%s"}\n' "$(json_escape "$norm")"
+}
+
+
+set_keep_running_cmd() {
+	local raw="${1:-}" norm="1"
+	case "$raw" in 0 | false | off) norm="0" ;; esac
+	mkdir -p "$UCI_DIR" 2>/dev/null
+	if ! uci -c "$UCI_DIR" -q get "$UCI_CONF.updater" >/dev/null 2>&1; then
+		uci -c "$UCI_DIR" -q set "$UCI_CONF.updater=updater" >/dev/null 2>&1 || true
+	fi
+	if ! uci -c "$UCI_DIR" -q set "$UCI_CONF.updater.keep_running=$norm" >/dev/null 2>&1 ||
+		! uci -c "$UCI_DIR" -q commit "$UCI_CONF" >/dev/null 2>&1; then
+		printf '{"ok":false}\n'
+		return 0
+	fi
+	printf '{"ok":true,"keep_running":"%s"}\n' "$norm"
 }
 
 fetch_json() {
@@ -866,12 +971,8 @@ write_value_file() {
 
 
 service_ready() {
-	local bin="$1" svc="$2" name="$3"
-	if [ "$name" = "momo" ]; then
-		pidof "$bin" >/dev/null 2>&1
-	else
-		"$svc" running >/dev/null 2>&1 && pidof "$bin" >/dev/null 2>&1
-	fi
+	local bin="$1" svc="$2"
+	"$svc" running >/dev/null 2>&1 && pidof "$bin" >/dev/null 2>&1
 }
 
 wait_service_ready() {
@@ -897,17 +998,34 @@ wait_service_ready() {
 }
 
 restart_and_verify() {
-	local bin="$1" core="$2" svc name
-	svc="$(service_script "$core")"
-	name="$(service_name "$core")"
-	log "重启 $name 服务（核心：${core}）..."
+	local bin="$1" core="$2" svc="${3:-}" name
+	if [ -z "$svc" ]; then svc=$(service_script "$core"); fi
+	if [ "$core" = "singbox" ]; then name=sing-box; else name="$core"; fi
+	log "重启服务脚本：$svc"
 	if ! "$svc" restart >/dev/null 2>&1; then
-		log "$name restart 返回失败"
 		return 1
 	fi
 	wait_service_ready "$bin" "$svc" "$name" || return 1
-	log "$name 已使用新核心运行（${bin}）"
+	log "$name 已使用新核心运行正常"
 	return 0
+}
+
+apply_service_policy() {
+	local core="$1" was_running="$2" was_script="$3" bin
+	bin=$(core_bin "$core")
+	if [ "$KEEP_RUNNING" = "0" ] || [ "$was_running" != "1" ]; then
+		if [ "$was_running" = "1" ]; then
+			log "已关闭保持运行：仅替换二进制不重启"
+		else
+			log "更新前未在运行：仅替换二进制，保持未启动"
+		fi
+		return 0
+	fi
+	if [ -z "$was_script" ] || [ ! -x "$was_script" ]; then
+		log "原进程非系统服务拉起，仅替换二进制"
+		return 0
+	fi
+	restart_and_verify "$bin" "$core" "$was_script"
 }
 
 check_free_space() {
@@ -925,7 +1043,7 @@ check_free_space() {
 }
 
 update_daeuniverse_group() {
-	local target="$1" lv cur_honk cur_dae want_honk=0 want_dae=0 active changed c bin
+	local target="$1" lv cur_honk cur_dae want_honk=0 want_dae=0 active changed c bin was_running=0 was_script=""
 	log "开始更新 daeuniverse 核心：$target"
 	log "获取上游 release 信息..."
 	fetch_release || die "无法获取上游 release 信息（GitHub API 或加速服务器不可达/限流）"
@@ -962,6 +1080,11 @@ update_daeuniverse_group() {
 
 	check_free_space
 	check_init_compat "$WORK_DIR" || die "init 脚本校验失败，拒绝只更新核心"
+	active="$(active_core)"
+	if [ "$target" = "all" ] || [ "$target" = "both" ] || [ "$target" = "$active" ]; then
+		set -- $(core_runtime_info "$active")
+		if [ "$1" = "running" ]; then was_running=1; was_script="$3"; fi
+	fi
 
 	if [ "$want_honk" = 1 ]; then
 		log "下载 honk：$asset_honk_name"
@@ -996,41 +1119,27 @@ update_daeuniverse_group() {
 		log "dae 已替换：${cur_dae:-未知} → $rel_dae_commit"
 	fi
 
-	active="$(active_core)"
-	case " $changed " in
-		*" $active "*)
-			[ -x "$SERVICE_SCRIPT" ] || die "找不到服务脚本 $SERVICE_SCRIPT"
-			if "$SERVICE_SCRIPT" running >/dev/null 2>&1; then
-				bin="$(core_bin "$active")"
-				if ! restart_and_verify "$bin" "$active"; then
-					log "新核心启动自检失败，回滚本次替换的核心..."
-					for c in $changed; do
-						restore_core "$c" || log "回滚 $c 失败"
-					done
-					"$SERVICE_SCRIPT" restart >/dev/null 2>&1 || true
-					sleep 2
-					if "$SERVICE_SCRIPT" running >/dev/null 2>&1 && pidof "$bin" >/dev/null 2>&1; then
-						log "已回滚到旧核心，服务恢复运行"
-						die "新核心启动失败，已自动回滚"
-					else
-						die "新核心启动失败且回滚后服务仍未恢复，请检查 /var/log/daeuniverse/daeuniverse.log"
-					fi
-				fi
-			else
-				log "daeuniverse 当前未运行，跳过重启与启动自检"
+	if apply_service_policy "$active" "$was_running" "$was_script"; then
+		:
+	else
+		log "新核心自检失败，正在回滚..."
+		for c in $changed; do restore_core "$c" || log "回滚失败 $c"; done
+		if [ "$was_running" = "1" ] && [ -n "$was_script" ]; then
+			"$was_script" restart >/dev/null 2>&1 || true
+			sleep 2
+			if "$was_script" running >/dev/null 2>&1; then
+				die "新核心启动失败，已自动回滚并恢复服务运行"
 			fi
-			;;
-		*)
-			log "更新的核心不是当前活跃核心（${active}），无需重启服务"
-			;;
-	esac
-
+			die "新核心启动失败，二进制已回滚成功但服务未恢复"
+		fi
+		die "自检未通过，已回滚到旧二进制"
+	fi
 	log "更新完成：honk ${cur_honk:-未知} → ${rel_honk_commit}；dae ${cur_dae:-未知} → $rel_dae_commit"
 	return 0
 }
 
 update_singbox_group() {
-	local cur cmp new
+	local cur cmp new was_running=0 was_script=""
 	log "开始更新 sing-box 核心"
 	log "获取 SagerNet/sing-box 最新稳定版信息..."
 	fetch_json "$SINGBOX_API_URL" "$SINGBOX_RELEASE_JSON" || die "无法获取 sing-box release 信息（GitHub API 或加速服务器不可达/限流）"
@@ -1045,6 +1154,9 @@ update_singbox_group() {
 	fi
 	log "最新稳定版：$sb_tag（$sb_asset_name，架构 $sb_arch）"
 	log "当前：${cur:-未安装} → $sb_version"
+
+	set -- $(core_runtime_info singbox)
+	if [ "$1" = "running" ]; then was_running=1; was_script="$3"; fi
 
 	check_free_space
 	log "下载 sing-box：$sb_asset_name"
@@ -1062,25 +1174,23 @@ update_singbox_group() {
 	new="$(read_singbox_version)"
 	log "sing-box 已替换：${cur:-未知} → ${new:-未知}"
 
-	if pidof sing-box >/dev/null 2>&1; then
-		if ! restart_and_verify sing-box singbox; then
-			log "新 sing-box 启动自检失败，回滚..."
-			if [ -f "$BACKUP_DIR/sing-box" ]; then
-				restore_core singbox || log "回滚 sing-box 失败"
-				"$SINGBOX_SERVICE_SCRIPT" restart >/dev/null 2>&1 || true
+	if ! apply_service_policy singbox "$was_running" "$was_script"; then
+		log "新 sing-box 自检失败，正在回滚..."
+		if [ -f "$BACKUP_DIR/sing-box" ]; then
+			restore_core singbox || die "回滚文件失败"
+			new=$(read_singbox_version)
+			if [ "$was_running" = "1" ] && [ -n "$was_script" ]; then
+				"$was_script" restart >/dev/null 2>&1 || true
 				sleep 2
-				if pidof sing-box >/dev/null 2>&1; then
-					die "新 sing-box 启动失败，已自动回滚"
-				else
-					die "新 sing-box 启动失败且回滚后服务仍未恢复，请检查 /var/log/momo"
+				if "$was_script" running >/dev/null 2>&1 && pidof sing-box >/dev/null 2>&1; then
+					die "sing-box 启动失败，已回滚到 $cur"
 				fi
-			else
-				rm -f "$BIN_DIR/sing-box"
-				die "新 sing-box 启动失败，且没有旧版备份，已移除新文件"
 			fi
+			die "sing-box 失败，二进制已回滚到 $new"
+		else
+			rm -f "$BIN_DIR/sing-box"
+			die "sing-box 失败且无备份"
 		fi
-	else
-		log "sing-box 当前未运行，跳过重启与启动自检"
 	fi
 	log "更新完成：sing-box ${cur:-未知} → $sb_version"
 	return 0
@@ -1109,7 +1219,7 @@ update_worker() {
 
 
 rollback_daeuniverse_group() {
-	local target="$1" soft="${2:-0}" cores c bin cur new active changed need_restart old
+	local target="$1" soft="${2:-0}" cores c bin cur new changed
 	case "$target" in
 		honk) cores="honk" ;;
 		dae) cores="dae" ;;
@@ -1135,29 +1245,19 @@ rollback_daeuniverse_group() {
 		die "没有可回滚的备份"
 	fi
 
-	active="$(active_core)"
-	case " $changed " in
-		*" $active "*)
-			need_restart=1
-			;;
-		*)
-			need_restart=0
-			;;
-	esac
-	if [ "$need_restart" = 1 ]; then
-		[ -x "$SERVICE_SCRIPT" ] || die "找不到服务脚本 $SERVICE_SCRIPT"
-		if "$SERVICE_SCRIPT" running >/dev/null 2>&1; then
-			bin="$(core_bin "$active")"
-			restart_and_verify "$bin" "$active" || die "回滚后服务未能恢复，请检查 /var/log/daeuniverse/daeuniverse.log"
-		else
-			log "daeuniverse 当前未运行，跳过重启与启动自检"
-		fi
+for c in $changed; do
+	set -- $(core_runtime_info "$c")
+	if [ "$1" = "running" ]; then
+		restart_and_verify "$(core_bin "$c")" "$c" "$3" || die "回滚后重启服务失败：$c"
 	else
-		log "回滚的核心不是当前活跃核心（${active}），无需重启服务"
+		log "$c 当前未在运行，仅恢复二进制文件"
 	fi
+done
 	log "回滚完成：$changed"
 	return 0
 }
+
+
 
 
 
@@ -1175,14 +1275,17 @@ rollback_singbox_group() {
 	restore_core singbox || die "恢复 sing-box 备份失败"
 	new="$(read_singbox_version)"
 	log "sing-box 已回滚：${cur:-未知} → ${new:-未知}"
-	if pidof sing-box >/dev/null 2>&1; then
-		restart_and_verify sing-box singbox || die "回滚后服务未能恢复，请检查 momo 日志"
+	set -- $(core_runtime_info singbox)
+	if [ "$1" = "running" ]; then
+		restart_and_verify sing-box singbox "$3" || die "回滚后重启服务失败（二进制已回滚）"
 	else
-		log "sing-box 当前未运行，跳过重启与启动自检"
+		log "sing-box 当前未运行，仅恢复二进制文件"
 	fi
 	log "回滚完成：sing-box"
 	return 0
 }
+
+
 
 rollback_worker() {
 	local target="$1"
@@ -1218,6 +1321,7 @@ cleanup_worker() {
 
 worker_main() {
 	local action="$1" target="$2" rc
+	KEEP_RUNNING="$(read_keep_running)"
 	ensure_state_dir
 	# 与 /usr/bin 同一文件系统，后面的 mv 才是原子替换
 	WORK_DIR="$(mktemp -d "$STATE_DIR/work.XXXXXX")" || die "无法创建临时目录"
@@ -1299,6 +1403,9 @@ check)
 	set-accelerator)
 		set_accelerator_cmd "${2:-}"
 		;;
+	set-keep-running)
+		set_keep_running_cmd "${2:-}"
+		;;
 	update | rollback)
 		case "${2:-both}" in
 			honk | dae | both | singbox | all) ;;
@@ -1330,7 +1437,7 @@ check)
 		cmd_bg_worker "${2:-}" "${3:-}"
 		;;
 	*)
-		echo "用法：$0 status|check|set-accelerator <url>|update [honk|dae|both|singbox|all]|rollback [honk|dae|both|singbox|all]" >&2
+		echo "用法：$0 status|check|set-accelerator <url>|set-keep-running <0|1>|update [honk|dae|both|singbox|all]|rollback [honk|dae|both|singbox|all]" >&2
 		exit 2
 		;;
 esac

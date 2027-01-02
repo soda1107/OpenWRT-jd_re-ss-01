@@ -1,2 +1,3 @@
 config updater 'updater'
 	option accelerator 'https://gh-proxy.com/'
+	option keep_running '1'

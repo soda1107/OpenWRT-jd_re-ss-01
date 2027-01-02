@@ -1,9 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 #
-# ccache 只在当前 ref 确认存在精确 KEEP_KEY 后才清理旧缓存；其它缓存按原语义清理。
-#
-# DL_HIT/TC_HIT/TG_HIT=true 表示正在复用；KEEP_KEY=本次刚存且必须保留的 ccache key。
+# ccache 须存在精确 KEE_KEY才清理
 
 set -uo pipefail
 
@@ -77,16 +75,18 @@ main() {
 		echo "::error::WRT_ARCH / WRT_TARGET 未设置，跳过缓存清理"
 		return 0
 	fi
-	if [ "${DL_HIT:-}" != 'true' ]; then
-		prune "dl-$ARCH-"
+	if [ "${SKIP_OTHER_CACHES:-}" != "1" ]; then
+		if [ "${DL_HIT:-}" != 'true' ]; then
+			prune "dl-$ARCH-"
+		fi
+		if [ "${TC_HIT:-}" != 'true' ]; then
+			prune "toolchain-$ARCH-$TARGET-$BRANCH-"
+		fi
+		if [ "${PRUNE_LEGACY_TARGET:-}" = "1" ]; then
+			prune "$ARCH-$TARGET-$BRANCH-$CONFIG-"
+		fi
 	fi
 	prune_ccache "ccache-$ARCH-$TARGET-" "$KEEP_KEY"
-	if [ "${TC_HIT:-}" != 'true' ]; then
-		prune "toolchain-$ARCH-$TARGET-$BRANCH-"
-	fi
-	if [ "${TG_HIT:-}" != 'true' ]; then
-		prune "$ARCH-$TARGET-$BRANCH-$CONFIG-"
-	fi
 	return 0
 }
 

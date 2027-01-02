@@ -3,15 +3,20 @@
 		"description": "Grant access to the DAE Universe and sing-box core updater",
 		"read": {
 			"ubus": {
-				"luci.dae-core-updater": [ "status", "check" ]
+				"luci.dae-core-updater": [
+					"status",
+					"check"
+				]
 			}
 		},
 		"write": {
 			"ubus": {
 				"luci.dae-core-updater": [
 					"set_accelerator",
+					"set_keep_running",
 					"update_honk",
 					"update_dae",
+					"update_both",
 					"update_singbox",
 					"update_all",
 					"rollback_honk",
