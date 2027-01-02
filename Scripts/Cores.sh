@@ -211,7 +211,7 @@ qemu_check() {
 	out="$("$qemu" "$path" --version 2>&1)"
 	rc=$?
 	if [ "$rc" -ne 0 ] || ! printf '%s' "$out" | grep -qi "$want"; then
-		echo "::notice::qemu 动态校验未通过 rc=$rc（仅供参考）：$(printf '%s' "$out" | head -1)"
+		echo "qemu 参考 rc=$rc (ignored)"
 	else
 		echo "动态校验通过：$(printf '%s' "$out" | head -1)"
 	fi

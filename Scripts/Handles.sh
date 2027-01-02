@@ -67,11 +67,14 @@ if [ -f "$MINIUPNPD_MK" ] && [ -f "$MINIUPNPD_DIR/patches/020-descr-filter-fix.p
 	fi
 fi
 
-# 给 naive 加 prompt，使 =n 生效
-for SB_MK in ./package/feeds/packages/sing-box/Makefile ./feeds/packages/net/sing-box/Makefile; do
-	if [ -f "$SB_MK" ] && grep -q 'config SING_BOX_BUILD_NAIVE_OUTBOUND' "$SB_MK"; then
-		perl -0pi -e 's/(config SING_BOX_BUILD_NAIVE_OUTBOUND\n)\s*def_bool y/$1  bool "Build with naive outbound support"\n  default y/' "$SB_MK"
-		grep -q 'bool "Build with naive outbound support"' "$SB_MK" || { echo "::error::sing-box NAIVE_OUTBOUND prompt patch failed"; exit 1; }
-		break
-	fi
+# 给 naive 加 prompt =n 生效
+SB_MK=""
+for cand in ./package/feeds/packages/sing-box/Makefile ../feeds/packages/net/sing-box/Makefile ../package/feeds/packages/sing-box/Makefile; do
+	if [ -f "$cand" ] && grep -q 'config SING_BOX_BUILD_NAIVE_OUTBOUND' "$cand"; then SB_MK="$cand"; break; fi
 done
+if [ -n "$SB_MK" ]; then
+	perl -0pi -e 's/(config SING_BOX_BUILD_NAIVE_OUTBOUND\n)\s*def_bool y/$1  bool "Build with naive outbound support"\n  default y/' "$SB_MK"
+	grep -q 'bool "Build with naive outbound support"' "$SB_MK" || { echo "::error::sing-box NAIVE_OUTBOUND prompt patch failed"; exit 1; }
+else
+	echo "::error::sing-box Makefile not found for NAIVE_OUTBOUND patch"; exit 1
+fi

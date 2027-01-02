@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 #
-# ccache 须存在精确 KEE_KEY才清理
+# ccache 须存在精确 KEEP_KEY才清理
 
 set -uo pipefail
 
@@ -77,16 +77,18 @@ main() {
 	fi
 	if [ "${SKIP_OTHER_CACHES:-}" != "1" ]; then
 		if [ "${DL_HIT:-}" != 'true' ]; then
-			prune "dl-$ARCH-"
+			prune "dl-$ARCH-" "${KEEP_DL_KEY:-}"
 		fi
 		if [ "${TC_HIT:-}" != 'true' ]; then
-			prune "toolchain-$ARCH-$TARGET-$BRANCH-"
+			prune "toolchain-$ARCH-$TARGET-$BRANCH-" "${KEEP_TC_KEY:-}"
 		fi
 		if [ "${PRUNE_LEGACY_TARGET:-}" = "1" ]; then
 			prune "$ARCH-$TARGET-$BRANCH-$CONFIG-"
 		fi
 	fi
-	prune_ccache "ccache-$ARCH-$TARGET-" "$KEEP_KEY"
+	if [ "${SKIP_OTHER_CACHES:-}" = "1" ]; then
+		prune_ccache "ccache-$ARCH-$TARGET-" "$KEEP_KEY"
+	fi
 	return 0
 }
 

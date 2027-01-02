@@ -353,6 +353,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DL_HIT: ${{ steps.cache-dl.outputs.cache-hit }}
           TC_HIT: ${{ steps.cache-toolchain.outputs.cache-hit }}
+          KEEP_DL_KEY: dl-${{ env.WRT_ARCH }}-${{ env.DL_FP }}
+          KEEP_TC_KEY: toolchain-${{ env.WRT_ARCH }}-${{ env.WRT_TARGET }}-${{ env.WRT_BRANCH }}-v2-${{ env.WRT_TC_FP }}
           PRUNE_LEGACY_TARGET: '1'
         run: bash "$GITHUB_WORKSPACE/.github/scripts/prune-stale-caches.sh"
 
@@ -371,6 +373,8 @@ jobs:
       - name: Report Core Source
         if: env.WRT_TEST != 'true'
         # 来源：Cores.sh 写入 $GITHUB_WORKSPACE/packages.lock 的 <name>-prebuilt 行
+        env:
+          TC_HIT: ${{ steps.cache-toolchain.outputs.cache-hit }}
         run: |
           LOCK_FILE="${GITHUB_WORKSPACE:-.}/packages.lock"
           PREBUILT="$(grep -E '^(honk|dae)-prebuilt ' "$LOCK_FILE" 2>/dev/null |
@@ -381,10 +385,8 @@ jobs:
           else
             echo "::notice::核心使用预编译二进制：0/2 —— 无预编译记录，回退源码编译"
           fi
-          if grep -qE 'make\[[0-9]\] -C (tools|toolchain)/[^ ]+ (compile|install)' build.log 2>/dev/null; then
-            echo "::notice::本次重建了 tools/toolchain —— 工具链缓存没有复用"
-          else
-            echo "::notice::tools/toolchain 全部复用缓存，未重建"
+          if [ "$TC_HIT" = "true" ] && grep -qE 'make\[[0-9]\] -C (tools|toolchain)/[^ ]+ (compile|install)' build.log 2>/dev/null; then
+            echo "::warning::tools/toolchain cache hit but still rebuilt, check stamp refresh"
           fi
 
       - name: Upload Build Logs
