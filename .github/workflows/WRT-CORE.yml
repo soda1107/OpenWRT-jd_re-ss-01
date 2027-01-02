@@ -70,7 +70,7 @@ jobs:
   core:
     name: ${{inputs.WRT_SOURCE}}
     # 固定 24.04：上游 init 脚本不支持 26.04
-    # GitHub-hosted runner 单 job 硬上限 6 小时，写超过 360 也不会延长
+    # 单 job 硬上限 6h
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -129,20 +129,15 @@ jobs:
           path: .apt-cache/archives
           key: apt-${{ runner.os }}-${{ hashFiles('.github/scripts/init-build-environment.sh') }}
 
-      - name: Setup Go
-        if: env.GO_INSTALLED != 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version: '1.27'
-          cache: false
-      - run: go version
+      - name: Verify Go
+        run: go version
 
       - name: Initialization Values
         run: |
           echo "WRT_DATE=$(TZ=UTC-8 date +"%y.%m.%d-%H.%M.%S")" >> $GITHUB_ENV
           echo "WRT_MARK=${GITHUB_REPOSITORY%%/*}" >> $GITHUB_ENV
           echo "WRT_INFO=${WRT_SOURCE%%/*}" >> $GITHUB_ENV
-          # 解析失败会污染缓存 key，clone/feeds 前早失败。
+          # 参数解析失败前应提前中止，避免污染缓存 key
           . $GITHUB_WORKSPACE/Scripts/function.sh
           resolve_device_params ci || exit 1
           echo "WRT_TARGET=$WRT_TARGET" >> $GITHUB_ENV
@@ -219,8 +214,7 @@ jobs:
         if: env.WRT_TEST != 'true'
         run: |
           cd ./wrt/
-          # 内容指纹，非 commit（否则永不命中）。
-          # include/ 其余文件与 config/ 是包编译宏和 Kconfig，改动频繁但不触发工具链重编
+          # 内容指纹：仅纳入工具链编译相关路径与配置，排除包宏/Kconfig
           TC_PATHS="tools toolchain include/toolchain.mk include/package.mk rules.mk target/linux/qualcommax/Makefile"
           for p in $TC_PATHS; do
             [ -e "$p" ] || { echo "::error::工具链指纹路径缺失：$p"; exit 1; }
@@ -235,7 +229,7 @@ jobs:
 
       - name: Compute dl Fingerprint
         if: env.WRT_TEST != 'true'
-        # 只跟随包选择结果与包清单，注释或未启用项改动不触发重传
+        # 只跟随包清单与包选择，注释改动不触发重传
         run: |
           FP=$({
             grep -hE '^[[:space:]]*UPDATE_PACKAGE[[:space:]]' "$GITHUB_WORKSPACE/Scripts/Packages.sh" |
@@ -355,8 +349,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/compile-firmware.sh"
 
       - name: Save ccache
-        # 失败也保存，避免重跑从零编译；存失败不影响结论。
-        # 主键只在 Restore 步骤生成一次；取不到时跳过，不用空 key 保存。
+        # 失败也保存避免重跑从零编译；主键取不到时跳过
         if: >-
           always() && env.WRT_TEST != 'true' && hashFiles('build.log') != '' &&
           steps.cache-ccache.outputs.cache-primary-key != ''

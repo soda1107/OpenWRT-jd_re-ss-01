@@ -3,7 +3,7 @@
 
 START=95
 
-enable() {
+enable_memcg() {
 	grep -qw memory "$1/cgroup.controllers" 2>/dev/null || return 1
 	grep -qw memory "$1/cgroup.subtree_control" 2>/dev/null && return 0
 	echo +memory >"$1/cgroup.subtree_control" 2>/dev/null
@@ -14,5 +14,5 @@ start() {
 	D=$C/services/daeuniverse
 
 	mkdir -p "$C/services" "$D/hold" 2>/dev/null
-	enable "$C" && enable "$C/services" && enable "$D"
+	enable_memcg "$C" && enable_memcg "$C/services" && enable_memcg "$D"
 }

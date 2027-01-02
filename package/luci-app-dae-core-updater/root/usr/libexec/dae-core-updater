@@ -1,7 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# 只替换 honk-core / dae / sing-box 二进制；luci-app-daeuniverse、momo、脚本与 init 留在固件里。
-# concord 由 luci-app-nikki-concord 自带更新功能管理，不在本插件内更新。
+# 只替换 honk-core / dae / sing-box 二进制；luci 应用与 init 脚本由固件包管理
 
 API_URL="${DAEUP_API_URL:-https://api.github.com/repos/QiuSimons/luci-app-daeuniverse/releases/latest}"
 SINGBOX_API_URL="${SINGBOXUP_API_URL:-https://api.github.com/repos/SagerNet/sing-box/releases/latest}"
@@ -587,9 +586,9 @@ parse_singbox_release() {
 	[ "$found" = 1 ]
 }
 
-check_daeuniverse_json() {
+build_daeuniverse_json() {
 	local lv hc dc core_only gate_msg hu du
-	if ! fetch_release; then
+	if [ ! -s "$RELEASE_JSON" ]; then
 		printf '{"ok":false,"error":"无法获取上游 release 信息（GitHub API 或加速服务器不可达/限流）"}'
 		return 0
 	fi
@@ -634,19 +633,28 @@ check_daeuniverse_json() {
 
 
 check_cmd() {
-	local dae_json
+	local dae_json sb_json
 	ensure_run_dir
 	if ! current_accelerator >/dev/null 2>&1; then
-		printf '{"ok":false,"error":"加速服务器地址无效：请填写 http(s):// 开头的前缀，或留空直连 GitHub"}\n'
+		printf '%s\n' '{"ok":false,"error":"加速服务器地址无效：请填写 http(s):// 开头的前缀，或留空直连 GitHub"}'
 		return 0
 	fi
-	dae_json="$(check_daeuniverse_json)"
-	printf '{"ok":true,"daeuniverse":%s,"singbox":%s}\n' "$dae_json" "$(check_singbox_json)"
+	# 并行下载两组 release 元数据到不同文件后本地解析
+	rm -f "$RELEASE_JSON" "$SINGBOX_RELEASE_JSON"
+	fetch_release >/dev/null 2>&1 &
+	local pid_dae=$!
+	fetch_json "$SINGBOX_API_URL" "$SINGBOX_RELEASE_JSON" >/dev/null 2>&1 &
+	local pid_sb=$!
+	wait "$pid_dae" 2>/dev/null || true
+	wait "$pid_sb" 2>/dev/null || true
+	dae_json=$(build_daeuniverse_json)
+	sb_json=$(build_singbox_json)
+	printf '{"ok":true,"daeuniverse":%s,"singbox":%s}\n' "$dae_json" "$sb_json"
 }
 
-check_singbox_json() {
+build_singbox_json() {
 	local arch cur cmp update=true msg
-	if ! fetch_json "$SINGBOX_API_URL" "$SINGBOX_RELEASE_JSON"; then
+	if [ ! -s "$SINGBOX_RELEASE_JSON" ]; then
 		printf '{"ok":false,"error":"无法获取 sing-box release 信息（GitHub API 或加速服务器不可达/限流）"}'
 		return 0
 	fi
@@ -708,12 +716,11 @@ verify_digest() {
 
 normalize_init() {
 	awk '
-		/^(hijack|restore)_resolv_conf\(\)[[:space:]]*\{[[:space:]]*$/ { skip = 1; print; next }
-		skip { if ($0 ~ /^\}[[:space:]]*$/) { skip = 0; print }; next }
-		{ print }
+	/^[[:space:]]*(hijack|restore)_resolv_conf\(\)[[:space:]]*\{[[:space:]]*$/ { skip = 1; print; next }
+	skip { if ($0 ~ /^[[:space:]]*\}[[:space:]]*$/) { skip = 0; print }; next }
+	{ print }
 	' "$1"
 }
-
 check_init_compat() {
 	local work="$1" luci_apk rel_init
 	luci_apk="$work/luci.apk"
