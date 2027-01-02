@@ -266,32 +266,41 @@ fetch_one() {
 }
 
 write_stamp() {
-	local core="$1" out="$2" url rev target meta
-	case "$core" in
-	honk)
-		url="$(mkfield HONK_SRC_URL "$REPO_DIR/honk/Makefile")"
-		rev="$(mkfield HONK_SRC_VERSION "$REPO_DIR/honk/Makefile")"
-		target="aarch64-unknown-linux-musl"
-		[ -f "$REPO_DIR/honk/build_honk_core.sh" ] && [ -f "$REPO_DIR/honk/honk_toolchain.sh" ] || return 1
-		meta="$(printf '%s\n' "format=2" "core=honk" "source_url=$url" "revision=$rev" \
-			"target=$target" "recipe=$(sha256_of "$REPO_DIR/honk/build_honk_core.sh")" \
-			"toolchain_recipe=$(sha256_of "$REPO_DIR/honk/honk_toolchain.sh")" \
-			"RUSTFLAGS=${RUSTFLAGS:-}" "CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS:-}")"
-		;;
-	dae)
-		url="$(mkfield DAE_SRC_URL "$REPO_DIR/dae/Makefile")"
-		rev="$(mkfield DAE_SRC_VERSION "$REPO_DIR/dae/Makefile")"
-		target="aarch64-linux"
-		[ -f "$REPO_DIR/dae/build_dae_core.sh" ] || return 1
-		meta="$(printf '%s\n' "format=2" "core=dae" "source_url=$url" "revision=$rev" \
-			"target=$target" "recipe=$(sha256_of "$REPO_DIR/dae/build_dae_core.sh")" \
-			"GOFLAGS=${GOFLAGS:-}" "GOAMD64=${GOAMD64:-v1}")"
-		;;
-	*) return 1 ;;
-	esac
-	[ -n "$url" ] && [ -n "$rev" ] || return 1
-	printf '%s\nsha256=%s\n' "$meta" "$(sha256_of "$out")" >"$out.stamp" || return 1
-	echo "$core stamp 已写入：$(basename "$out").stamp"
+	local core="$1" out="$2" helper url rev mk meta
+	[ -f "$out" ] || return 1
+	helper="$REPO_DIR/scripts/core_build.sh"
+	if [ ! -f "$helper" ]; then
+		echo "::warning::missing $helper"
+		return 1
+	fi
+	(
+		. "$helper"
+		case "$core" in
+		honk)
+			url="$(mkfield HONK_SRC_URL "$REPO_DIR/honk/Makefile")"
+			rev="$(mkfield HONK_SRC_VERSION "$REPO_DIR/honk/Makefile")"
+			mk="$REPO_DIR/honk/build_honk_core.sh"
+			[ -f "$mk" ] && [ -f "$REPO_DIR/honk/honk_toolchain.sh" ] || exit 1
+			meta="$(printf '%s\n' 'format=2' 'core=honk' "source_url=$url" "revision=$rev" \
+				"target=aarch64-unknown-linux-musl" "recipe=$(core_recipe_hash "$mk")" \
+				"toolchain_recipe=$(sha256_of "$REPO_DIR/honk/honk_toolchain.sh")" \
+				"RUSTFLAGS=${RUSTFLAGS:-}" "CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS:-}")"
+			artifact_metadata "$out" "$meta" > "$out.stamp"
+			;;
+		dae)
+			url="$(mkfield DAE_SRC_URL "$REPO_DIR/dae/Makefile")"
+			rev="$(mkfield DAE_SRC_VERSION "$REPO_DIR/dae/Makefile")"
+			mk="$REPO_DIR/dae/build_dae_core.sh"
+			[ -f "$mk" ] || exit 1
+			meta="$(printf '%s\n' 'format=2' 'core=dae' "source_url=$url" "revision=$rev" \
+				"target=aarch64-linux" "recipe=$(core_recipe_hash "$mk")" \
+				"GOFLAGS=${GOFLAGS:-}" "GOAMD64=${GOAMD64:-v1}")"
+			artifact_metadata "$out" "$meta" > "$out.stamp"
+			;;
+		*) exit 1 ;;
+		esac
+	) || return 1
+	echo "$core stamp OK"
 }
 
 # bpf-linker 必须跟 honk 该 revision 的 pins.env 一致（漂移只告警）
