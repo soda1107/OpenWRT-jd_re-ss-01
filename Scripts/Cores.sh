@@ -86,38 +86,34 @@ patch_daeu_init() {
 		echo "::error::找不到 $init —— luci-app-daeuniverse 的 init 补丁没打上"
 		return 1
 	fi
+	if ! grep -q '^[[:space:]]*hijack_resolv_conf()' "$init"; then
+		local resolv_sh
+		resolv_sh="$(cd "$(dirname "$init")/../.." 2>/dev/null && pwd)/usr/share/daeuniverse/resolv.sh"
+		if [ -f "$resolv_sh" ] && grep -q '^[[:space:]]*hijack_resolv_conf()' "$resolv_sh"; then
+			init="$resolv_sh"
+		fi
+	fi
 	dir="$(dirname "$init")"
 	base="$(basename "$init")"
 	want="$(daeu_file_mode "$init")" || want=""
-	tmp="$(mktemp "$dir/.$base.XXXXXX")" || {
-		echo "::error::init 补丁失败（临时文件建不出来：$dir）"
-		return 1
-	}
-	daeu_init_patch_stream "$init" >"$tmp" || {
+	tmp="$(mktemp "$dir/.$base.XXXXXX")" || return 1
+	if ! daeu_init_patch_stream "$init" >"$tmp" || ! daeu_init_patch_ok "$tmp"; then
 		rm -f "$tmp"
-		echo "::error::init 补丁失败（awk 写入失败或函数体没闭合）"
-		return 1
-	}
-	if ! daeu_init_patch_ok "$tmp"; then
-		rm -f "$tmp"
-		echo "::error::init 补丁结构不对 —— DNS 遮罩没生效，中止构建"
+		echo "::error::未找到 hijack_resolv_conf"
 		return 1
 	fi
-	# mv 不继承权限：原文件可执行就还原原权限，否则强制 0755
-	if [ -x "$init" ] && [ -n "$want" ]; then
-		chmod "$want" "$tmp" || { rm -f "$tmp"; echo "::error::init 补丁失败（权限还原：$want）"; return 1; }
+	if [ -n "$want" ]; then
+		chmod "$want" "$tmp" || { rm -f "$tmp"; return 1; }
 	else
-		echo "::warning::$init 上游没有执行位（${want:-未知}），强制 0755"
-		chmod 0755 "$tmp" || { rm -f "$tmp"; echo "::error::init 补丁失败（权限设置：0755）"; return 1; }
+		chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
 	fi
-	mv -f "$tmp" "$init" || { rm -f "$tmp"; echo "::error::init 补丁失败（mv 覆盖）"; return 1; }
-	[ -x "$init" ] || {
-		echo "::error::$init 打补丁后不可执行（权限 $(daeu_file_mode "$init" || echo unknown)）—— 固件里 S96 会启动失败"
+	mv -f "$tmp" "$init" || { rm -f "$tmp"; return 1; }
+	if [ "$base" = "daeuniverse" ] && [ ! -x "$init" ]; then
+		echo "::error::init not executable after patch"
 		return 1
-	}
-	echo "init 补丁已生效：$init（权限 $(daeu_file_mode "$init" || echo unknown)）"
+	fi
+	echo "patch OK: $init ($want)"
 }
-
 case "${1:-}" in
 patch-init)
 	patch_daeu_init "${2:-}" || exit 1
